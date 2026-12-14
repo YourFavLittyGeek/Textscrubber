@@ -221,8 +221,21 @@ class _Fake(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        body = json.dumps({"models": [{"name": "llama3.1:8b"}]}).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/api/pull":
+            self.send_response(200)
+            self.end_headers()
+            for d in ({"status": "pulling", "total": 100, "completed": 40},
+                      {"status": "pulling", "total": 100, "completed": 100}, {"status": "success"}):
+                self.wfile.write((json.dumps(d) + "\n").encode())
+            return
         body = json.dumps({"message": {"content": json.dumps(_Fake.reply)}}).encode()
         self.send_response(200)
         self.end_headers()
@@ -262,6 +275,23 @@ class AIGuard(unittest.TestCase):
                 os.environ.pop("http_proxy", None)
             else:
                 os.environ["http_proxy"] = old
+
+    def test_pull_reports_progress(self):
+        from accio import ai
+        seen = []
+        self.assertTrue(ai.pull("llama3.1:8b", self.host, lambda d, t, m: seen.append((d, t))))
+        self.assertIn((40, 100), seen)
+
+    def test_ensure_running_when_server_up(self):
+        from accio import ai
+        self.assertEqual(ai.ensure_running(self.host), ["llama3.1:8b"])
+
+    def test_ensure_running_not_installed(self):
+        from accio import ai
+        from unittest import mock
+        with mock.patch.object(ai, "find_ollama", return_value=None):
+            with self.assertRaises(FileNotFoundError):
+                ai.ensure_running("http://127.0.0.1:9", wait=1)
 
     def test_remote_host_refused(self):
         from accio import ai

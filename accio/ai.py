@@ -7,7 +7,12 @@ Quotes that do not appear verbatim in the report are rejected (hallucination gua
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -43,6 +48,59 @@ def status(host=DEFAULT_HOST, timeout=2):
     _local_only(host)
     with _OPENER.open(host.rstrip("/") + "/api/tags", timeout=timeout) as r:
         return [m["name"] for m in json.load(r).get("models", [])]
+
+
+def find_ollama():
+    """Path of ollama.exe / ollama if installed (the Accio installer puts it in the per-user location)."""
+    cands = [shutil.which("ollama")]
+    if os.environ.get("LOCALAPPDATA"):
+        cands.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Ollama", "ollama.exe"))
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+def ensure_running(host=DEFAULT_HOST, wait=15):
+    """Return installed models; start the local Ollama server first if it is installed but not running.
+    Raises FileNotFoundError if Ollama is not installed."""
+    try:
+        return status(host)
+    except (urllib.error.URLError, OSError):
+        pass
+    exe = find_ollama()
+    if not exe:
+        raise FileNotFoundError("Ollama is not installed")
+    flags = 0x08000000 if sys.platform.startswith("win") else 0          # CREATE_NO_WINDOW
+    subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     stdin=subprocess.DEVNULL, creationflags=flags)
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        time.sleep(0.5)
+        try:
+            return status(host)
+        except (urllib.error.URLError, OSError):
+            continue
+    raise TimeoutError("Ollama was started but did not answer.")
+
+
+def pull(model=DEFAULT_MODEL, host=DEFAULT_HOST, progress=None, stop=None):
+    """Download a model into the local Ollama (it fetches from the Ollama library; no report data is sent).
+    progress(done_bytes, total_bytes, status_text)."""
+    _local_only(host)
+    req = urllib.request.Request(host.rstrip("/") + "/api/pull", data=json.dumps({"model": model}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with _OPENER.open(req, timeout=3600) as r:
+        for line in r:
+            if stop and stop():
+                return False
+            if not line.strip():
+                continue
+            d = json.loads(line)
+            if d.get("error"):
+                raise RuntimeError(d["error"])
+            if progress:
+                progress(d.get("completed", 0), d.get("total", 0), d.get("status", ""))
+            if d.get("status") == "success":
+                return True
+    return False
 
 
 def question_for(profile) -> str:

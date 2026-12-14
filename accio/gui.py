@@ -1610,19 +1610,28 @@ class AccioApp(ctk.CTk):
             return
         prof = self.current_profile()
         host = self.settings.get("ai_host", ai.DEFAULT_HOST)
-        try:
-            models = ai.status(host)
-        except Exception:
-            return messagebox.showinfo(APP_NAME, "The AI second reader needs Ollama running on this computer.\n\n"
-                                                 "1. Install Ollama from ollama.com\n"
-                                                 f"2. In a terminal run:  ollama pull {ai.DEFAULT_MODEL}\n"
-                                                 "3. Press this button again.\n\n"
-                                                 "Reports never leave this computer.")
-        if not models:
-            return messagebox.showinfo(APP_NAME, f"Ollama is running but has no model.\nRun:  ollama pull "
-                                                 f"{ai.DEFAULT_MODEL}")
         want = self.settings.get("ai_model", ai.DEFAULT_MODEL)
-        model = want if want in models else models[0]
+        self.status.configure(text="Starting the local AI reader…")
+        self.update_idletasks()
+        try:
+            models = ai.ensure_running(host)
+        except FileNotFoundError:
+            if messagebox.askyesno(APP_NAME, "The AI second reader needs Ollama, a free program that runs AI "
+                                             "models on this computer.\n\nThe Accio installer can install it "
+                                             "(tick “Install the local AI reader”), or download it now from "
+                                             "ollama.com.\n\nOpen the download page?"):
+                import webbrowser
+                webbrowser.open("https://ollama.com/download/windows")
+            return
+        except Exception as e:
+            return messagebox.showerror(APP_NAME, f"Could not start the local AI reader:\n{e}")
+        if want not in models and not any(m.split(":")[0] == want.split(":")[0] for m in models):
+            if messagebox.askyesno(APP_NAME, f"Download the AI model “{want}” now?\n\nAbout 5 GB, one time "
+                                             "only. Only the model is downloaded — no report data is sent."):
+                self._pull_model(want, host)
+            return
+        want = self.settings.get("ai_model", ai.DEFAULT_MODEL)
+        model = want if want in models else next(m for m in models if m.split(":")[0] == want.split(":")[0])
         n = sum(r.classification == "Possible" for r in self.results)
         if not n:
             return messagebox.showinfo(APP_NAME, "There are no Possible reports to review.")
@@ -1647,6 +1656,25 @@ class AccioApp(ctk.CTk):
             except Exception as e:
                 traceback.print_exc()
                 self._ui(self._failed, e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _pull_model(self, model, host):
+        self.ai_btn.configure(state="disabled", text="Downloading model…")
+        self.progress.set(0)
+
+        def work():
+            def prog(done, total, msg):
+                if total:
+                    self._ui(lambda: (self.progress.set(done / total), self.status.configure(
+                        text=f"Downloading AI model {model}: {done / 1e9:.2f} of {total / 1e9:.2f} GB")))
+            try:
+                ai.pull(model, host, prog)
+                self._ui(lambda: (self.ai_btn.configure(state="normal", text="AI second reader…"),
+                                  self.status.configure(text=f"AI model {model} ready — press "
+                                                             "“AI second reader…” to start.")))
+            except Exception as e:
+                self._ui(lambda: (self.ai_btn.configure(state="normal", text="AI second reader…"),
+                                  messagebox.showerror(APP_NAME, f"Model download failed:\n{e}")))
         threading.Thread(target=work, daemon=True).start()
 
     def _ai_reset(self):

@@ -10,6 +10,15 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 
 ## Install on Windows 11
 
+### Recommended: one-file installer (nothing else to install)
+Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Windows installer* → *Accio-Windows* download.
+- Python and all components are **built in**, so you don't need to install Python.
+- It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
+- **Optional box "Install the local AI second reader"** downloads and installs Ollama (free, about 1 GB) silently.
+- The AI model (about 5 GB) is downloaded **from inside Accio** the first time you press *AI second reader…*, with a progress bar. Accio also starts Ollama automatically when it is installed.
+- Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
+
+### Alternative: from the source folder (needs Python)
 1. Install **Python 3.10 or newer** from <https://www.python.org/downloads/>. During setup, tick **"Add python.exe to PATH"**.
 2. Download this project and unzip it.
 3. Double-click **`Install_Accio.bat`**. It:

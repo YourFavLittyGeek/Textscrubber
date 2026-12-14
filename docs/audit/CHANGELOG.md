@@ -1,6 +1,10 @@
 # Changelog
 
 ## 1.4.0 — engineering audit (2026-12-14)
+### All-in-one installer
+* `Accio-Setup.exe` bundles Python and every package; no separate Python install.
+* Optional installer box installs Ollama silently (downloaded from ollama.com). If the download fails, Accio is installed without it.
+* Inside Accio: Ollama is started automatically if installed. A missing model can be downloaded with a progress bar (`ai.ensure_running`, `ai.pull`, 3 new tests).
 ### Fixed: data integrity and privacy
 * RTF reports were read as empty text (B12). UTF-16 files were read as garbage (B11). CSV cells were split at Unicode line separators (B13).
 * One control character in a report crashed the whole Excel export (B09). Long reports are now visibly marked as truncated (B10).
