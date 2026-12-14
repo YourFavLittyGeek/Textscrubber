@@ -27,23 +27,43 @@ ROLES = [("MRN", "MRN", True), ("Report text", "Report text", True),
 NONE = "— not used —"
 
 # --------------------------------------------------------------------------- #
-# Design tokens: (light, dark)
+# Design tokens — Percival design system (light, dark)
 # --------------------------------------------------------------------------- #
-BG = ("#F3F5F9", "#0D1117")
-CARD = ("#FFFFFF", "#161B22")
-CARD2 = ("#F7F8FB", "#1C2230")
-BORDER = ("#E4E7EE", "#262D3A")
-TEXT = ("#111827", "#E6EAF0")
-MUTED = ("#6B7280", "#8B95A5")
-ACCENT = ("#4F46E5", "#6366F1")
-ACCENT_H = ("#4338CA", "#818CF8")
-NAV_ACTIVE = ("#EEF0FF", "#1E2440")
-SELECT = ("#E0E7FF", "#2A3366")
-CLS_BG = {"Likely": ("#DCFCE7", "#12301F"), "Possible": ("#FEF3C7", "#33290D"), "Unlikely": CARD}
-CLS_FG = {"Likely": ("#15803D", "#4ADE80"), "Possible": ("#B45309", "#FBBF24"), "Unlikely": MUTED}
-HL_AFF = (("#FEE2E2", "#4C1D1D"), ("#991B1B", "#FCA5A5"))
-HL_UNC = (("#FEF3C7", "#3D3210"), ("#92400E", "#FCD34D"))
-HL_NEG = ("#9CA3AF", "#5B6472")
+_L = dict(bg="#f6f7f9", side="#eef0f3", panel="#ffffff", panel2="#f7f8fa", line="#e3e6ea", line2="#d4d8de",
+          ink="#15181c", ink2="#2c3138", mut="#68717c", inp="#ffffff", acc="#2563d9", ok="#1f8f4e",
+          warn="#a86d00", bad="#cf3a3a")
+_D = dict(bg="#0f1115", side="#13161b", panel="#171a20", panel2="#1d2128", line="#262b33", line2="#323843",
+          ink="#e8eaed", ink2="#c5cad1", mut="#8b939e", inp="#0c0e12", acc="#4c8dff", ok="#3fb96f",
+          warn="#e0a52b", bad="#ef5b5b")
+
+
+def _mix(c1, c2, p):
+    """color-mix(in srgb, c1 p, c2)"""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x * p + y * (1 - p)):02x}" for x, y in zip(a, b))
+
+
+def _t(k):
+    return (_L[k], _D[k])
+
+
+def _tint(k, over="panel", p=0.16):
+    return (_mix(_L[k], _L[over], p), _mix(_D[k], _D[over], p))
+
+
+BG, SIDE, CARD, CARD2, BORDER, LINE2 = _t("bg"), _t("side"), _t("panel"), _t("panel2"), _t("line"), _t("line2")
+TEXT, INK2, MUTED, INPUT, ACCENT = _t("ink"), _t("ink2"), _t("mut"), _t("inp"), _t("acc")
+FIELD = (_L["panel2"], _D["inp"])          # read-only fields / dropdowns
+ACCENT_H = (_mix(_L["acc"], "#ffffff", 0.92), _mix(_D["acc"], "#ffffff", 0.92))
+NAV_ACTIVE = _tint("acc", "side")
+SELECT = _tint("acc")
+CLS_BG = {"Likely": _tint("ok", p=0.12), "Possible": _tint("warn", p=0.12), "Unlikely": CARD}
+CLS_PILL = {"Likely": _tint("ok"), "Possible": _tint("warn"), "Unlikely": _tint("mut")}
+CLS_FG = {"Likely": _t("ok"), "Possible": _t("warn"), "Unlikely": MUTED}
+HL_AFF = (_tint("bad", p=0.18), _t("bad"))
+HL_UNC = (_tint("warn", p=0.18), _t("warn"))
+HL_NEG = MUTED
 
 FONT = "Segoe UI" if sys.platform.startswith("win") else "DejaVu Sans"
 MONO = "Consolas" if sys.platform.startswith("win") else "DejaVu Sans Mono"
@@ -188,9 +208,9 @@ def style_ttk(root):
     st.configure("Accio.Treeview", background=col(CARD), fieldbackground=col(CARD), foreground=col(TEXT),
                  rowheight=34, borderwidth=0, font=(FONT, 10))
     st.map("Accio.Treeview", background=[("selected", col(SELECT))], foreground=[("selected", col(TEXT))])
-    st.configure("Accio.Treeview.Heading", background=col(CARD2), foreground=col(MUTED), relief="flat",
-                 borderwidth=0, font=(FONT, 9, "bold"), padding=(8, 8))
-    st.map("Accio.Treeview.Heading", background=[("active", col(NAV_ACTIVE))])
+    st.configure("Accio.Treeview.Heading", background=col(CARD), foreground=col(MUTED), relief="flat",
+                 borderwidth=0, font=(FONT, 9), padding=(8, 9))
+    st.map("Accio.Treeview.Heading", background=[("active", col(CARD2))])
     st.layout("Accio.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
     TREES[:] = [t for t in TREES if _alive(t)]
     ThemedText.registry[:] = [w for w in ThemedText.registry if _alive(w)]
@@ -225,38 +245,62 @@ def make_tree(master, columns, widths, height=10):
 # Small UI building blocks
 # --------------------------------------------------------------------------- #
 def card(master, **kw):
-    return ctk.CTkFrame(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER, **kw)
+    return ctk.CTkFrame(master, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER, **kw)
+
+
+def hline(master, **pack):
+    f = ctk.CTkFrame(master, height=1, fg_color=BORDER, corner_radius=0)
+    f.pack(fill="x", **pack)
+    return f
 
 
 def step_title(master, num, title, sub=None):
-    row = ctk.CTkFrame(master, fg_color="transparent")
-    row.pack(fill="x", padx=18, pady=(16, 2))
-    ctk.CTkLabel(row, text=str(num), width=26, height=26, corner_radius=13, fg_color=NAV_ACTIVE,
-                 text_color=ACCENT, font=F(12, "bold")).pack(side="left")
-    ctk.CTkLabel(row, text=title, font=F(15, "bold"), text_color=TEXT).pack(side="left", padx=10)
+    ctk.CTkLabel(master, text=f"STEP {num}", font=F(11), text_color=MUTED).pack(anchor="w", padx=18, pady=(14, 0))
+    ctk.CTkLabel(master, text=title, font=F(15, "bold"), text_color=TEXT).pack(anchor="w", padx=18)
     if sub:
         ctk.CTkLabel(master, text=sub, font=F(12), text_color=MUTED, anchor="w", justify="left").pack(
             fill="x", padx=18)
-    return row
 
 
 def ghost_button(master, text, command, width=0, **kw):
+    """Percival 'button.b' — panel background, line2 border."""
     return ctk.CTkButton(master, text=text, command=command, width=width or 10, height=32, corner_radius=8,
-                         fg_color="transparent", hover_color=NAV_ACTIVE, border_width=1, border_color=BORDER,
-                         text_color=TEXT, font=F(12), **kw)
+                         fg_color=CARD, hover_color=CARD2, border_width=1, border_color=LINE2,
+                         text_color=TEXT, text_color_disabled=MUTED, font=F(13), **kw)
 
 
-def accent_button(master, text, command, height=40, **kw):
-    return ctk.CTkButton(master, text=text, command=command, height=height, corner_radius=10, fg_color=ACCENT,
-                         hover_color=ACCENT_H, text_color="#FFFFFF", font=F(14, "bold"), **kw)
+def accent_button(master, text, command, height=34, **kw):
+    """Percival 'button.pri'."""
+    return ctk.CTkButton(master, text=text, command=command, height=height, corner_radius=8, fg_color=ACCENT,
+                         hover_color=ACCENT_H, text_color="#FFFFFF", font=F(13, "bold"), **kw)
+
+
+def seg(master, values, command=None, variable=None, height=30):
+    """Percival '.seg' — selected option sits on the panel colour."""
+    return ctk.CTkSegmentedButton(master, values=values, command=command, variable=variable, font=F(13),
+                                  height=height, corner_radius=8, border_width=2, fg_color=CARD2,
+                                  selected_color=(_L["panel"], _D["line2"]),
+                                  selected_hover_color=(_L["panel"], _D["line2"]), unselected_color=CARD2,
+                                  unselected_hover_color=(_L["line"], _D["line"]), text_color=TEXT)
+
+
+def entry(master, **kw):
+    kw.setdefault("height", 34)
+    return ctk.CTkEntry(master, corner_radius=8, border_width=1, border_color=LINE2, fg_color=INPUT,
+                        text_color=TEXT, placeholder_text_color=MUTED, font=F(13), **kw)
 
 
 def option_menu(master, values, variable=None, command=None, width=200):
     return ctk.CTkOptionMenu(master, values=values or [""], variable=variable, command=command, width=width,
-                             height=34, corner_radius=8, fg_color=CARD2, button_color=CARD2,
-                             button_hover_color=NAV_ACTIVE, text_color=TEXT, dropdown_fg_color=CARD,
-                             dropdown_text_color=TEXT, dropdown_hover_color=NAV_ACTIVE, font=F(12),
-                             dropdown_font=F(12), dynamic_resizing=False)
+                             height=34, corner_radius=8, fg_color=FIELD, button_color=FIELD,
+                             button_hover_color=CARD2, text_color=TEXT, dropdown_fg_color=CARD,
+                             dropdown_text_color=TEXT, dropdown_hover_color=SELECT, font=F(13),
+                             dropdown_font=F(13), dynamic_resizing=False)
+
+
+def pill(master, cls, text):
+    return ctk.CTkLabel(master, text=f"  {text}  ", font=F(12, "bold"), corner_radius=11, height=24,
+                        fg_color=CLS_PILL[cls], text_color=CLS_FG[cls])
 
 
 # --------------------------------------------------------------------------- #
@@ -330,7 +374,7 @@ class ColumnMapper(ctk.CTkToplevel):
 
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.pack(fill="x", padx=24, pady=(20, 6))
-        ctk.CTkLabel(head, text="Map your columns", font=F(22, "bold"), text_color=TEXT).pack(anchor="w")
+        ctk.CTkLabel(head, text="Map your columns", font=F(19, "bold"), text_color=TEXT).pack(anchor="w")
         ctk.CTkLabel(head, text=f"{Path(path).name}  ·  tell Accio what each column contains. "
                                 "MRN and Report text are required.", font=F(13), text_color=MUTED).pack(anchor="w")
 
@@ -445,7 +489,7 @@ class ProfileEditor(ctk.CTkToplevel):
         self.concepts = [{"name": c.name, "weight": c.weight, "terms": list(c.terms)} for c in profile.concepts]
         self.current = None
 
-        ctk.CTkLabel(self, text="Search profile", font=F(22, "bold"), text_color=TEXT).pack(anchor="w", padx=24,
+        ctk.CTkLabel(self, text="Search profile", font=F(19, "bold"), text_color=TEXT).pack(anchor="w", padx=24,
                                                                                            pady=(20, 0))
         ctk.CTkLabel(self, text="Describe the diagnosis as weighted concepts, each with its synonyms.",
                      font=F(13), text_color=MUTED).pack(anchor="w", padx=24)
@@ -461,13 +505,11 @@ class ProfileEditor(ctk.CTkToplevel):
         self.bonus = tk.StringVar(value=f"{profile.impression_bonus:g}")
         for r, (lbl, var) in enumerate([("Name", self.name), ("Description", self.desc)]):
             ctk.CTkLabel(g, text=lbl, font=F(12), text_color=MUTED).grid(row=r, column=0, sticky="w", pady=4)
-            ctk.CTkEntry(g, textvariable=var, height=34, corner_radius=8, border_color=BORDER, fg_color=CARD2,
-                         text_color=TEXT, font=F(12)).grid(row=r, column=1, columnspan=6, sticky="we", padx=10, pady=4)
+            entry(g, textvariable=var).grid(row=r, column=1, columnspan=6, sticky="we", padx=10, pady=4)
         for i, (lbl, var) in enumerate([("Likely if score ≥", self.likely), ("Possible if score ≥", self.possible),
                                         ("Impression weight ×", self.bonus)]):
             ctk.CTkLabel(g, text=lbl, font=F(12), text_color=MUTED).grid(row=2, column=i * 2, sticky="w", pady=(8, 0))
-            ctk.CTkEntry(g, textvariable=var, width=70, height=34, corner_radius=8, border_color=BORDER,
-                         fg_color=CARD2, text_color=TEXT, font=F(12)).grid(row=2, column=i * 2 + 1, sticky="w",
+            entry(g, textvariable=var, width=70).grid(row=2, column=i * 2 + 1, sticky="w",
                                                                            padx=10, pady=(8, 0))
         g.grid_columnconfigure(6, weight=1)
 
@@ -507,11 +549,9 @@ class ProfileEditor(ctk.CTkToplevel):
         self.cname = tk.StringVar()
         self.cweight = tk.StringVar(value="1")
         ctk.CTkLabel(rg, text="Concept name", font=F(12), text_color=MUTED).grid(row=0, column=0, sticky="w")
-        ctk.CTkEntry(rg, textvariable=self.cname, height=34, corner_radius=8, border_color=BORDER, fg_color=CARD2,
-                     text_color=TEXT, font=F(12)).grid(row=0, column=1, sticky="we", padx=10)
+        entry(rg, textvariable=self.cname).grid(row=0, column=1, sticky="we", padx=10)
         ctk.CTkLabel(rg, text="Weight (points)", font=F(12), text_color=MUTED).grid(row=1, column=0, sticky="w", pady=8)
-        ctk.CTkEntry(rg, textvariable=self.cweight, width=70, height=34, corner_radius=8, border_color=BORDER,
-                     fg_color=CARD2, text_color=TEXT, font=F(12)).grid(row=1, column=1, sticky="w", padx=10)
+        entry(rg, textvariable=self.cweight, width=70).grid(row=1, column=1, sticky="w", padx=10)
         ctk.CTkLabel(rg, text="Keywords / synonyms — one per line.   *  = any ending (microbleed* → microbleeds).\n"
                               "SHORT CAPITALS (CAA, PRES) match capitals only.   Negative weight = evidence against.",
                      font=F(11), text_color=MUTED, justify="left").grid(row=2, column=0, columnspan=2, sticky="w",
@@ -610,11 +650,15 @@ class ProfileEditor(ctk.CTkToplevel):
 # Main window
 # --------------------------------------------------------------------------- #
 class AccioApp(ctk.CTk):
+    PAGES = (("Analyze", "▦", "Analyze reports", "Choose a search profile, load your reports and run."),
+             ("Single report", "▤", "Single report", "Paste one report to test and fine-tune the active profile."),
+             ("Methods", "¶", "Methods", "Auto-generated description of the active profile, ready to adapt."))
+
     def __init__(self):
         self.settings = load_settings()
-        ctk.set_appearance_mode(self.settings.get("theme", "light"))
+        ctk.set_appearance_mode(self.settings.get("theme", "dark"))
         super().__init__(fg_color=BG)
-        self.title(APP_NAME)
+        self.title("Accio")
         self.geometry("1360x860")
         self.minsize(1120, 720)
 
@@ -625,75 +669,84 @@ class AccioApp(ctk.CTk):
         self.sheet = None
         self.cls_filter = "All"
 
-        self.grid_columnconfigure(1, weight=1)
+        self.grid_columnconfigure(2, weight=1)
         self.grid_rowconfigure(0, weight=1)
         self._build_sidebar()
+        ctk.CTkFrame(self, width=1, height=20, fg_color=BORDER, corner_radius=0).grid(row=0, column=1, sticky="ns")
         self.pages = {}
-        for name, builder in (("Analyze", self._page_analyze), ("Single report", self._page_single),
-                              ("Methods", self._page_methods)):
-            f = ctk.CTkFrame(self, fg_color="transparent")
-            f.grid(row=0, column=1, sticky="nsew", padx=28, pady=22)
-            builder(f)
-            self.pages[name] = f
+        for name, _icon, title, sub in self.PAGES:
+            outer = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+            outer.grid(row=0, column=2, sticky="nsew")
+            hdr = ctk.CTkFrame(outer, fg_color="transparent", height=64)
+            hdr.pack(fill="x", padx=28, pady=(18, 14))
+            left = ctk.CTkFrame(hdr, fg_color="transparent")
+            left.pack(side="left")
+            ctk.CTkLabel(left, text=title, font=F(19, "bold"), text_color=TEXT, height=24).pack(anchor="w")
+            ctk.CTkLabel(left, text=sub, font=F(13), text_color=MUTED, height=18).pack(anchor="w")
+            right = ctk.CTkFrame(hdr, fg_color="transparent")
+            right.pack(side="right")
+            hline(outer)
+            wrap = ctk.CTkFrame(outer, fg_color="transparent")
+            wrap.pack(fill="both", expand=True, padx=28, pady=(22, 22))
+            getattr(self, "_page_" + name.split()[0].lower())(wrap, right)
+            self.pages[name] = outer
         style_ttk(self)
         self.show_page("Analyze")
         self.load_profiles(Path(self.settings["profile"]) if self.settings.get("profile") else None)
         self._update_source_label()
 
-    # ------------------------------------------------------------ sidebar
+    # ------------------------------------------------------------ sidebar (Percival #side)
     def _build_sidebar(self):
-        sb = ctk.CTkFrame(self, width=230, corner_radius=0, fg_color=CARD, border_width=0)
+        sb = ctk.CTkFrame(self, width=216, corner_radius=0, fg_color=SIDE)
         sb.grid(row=0, column=0, sticky="nsw")
-        sb.grid_propagate(False)
         sb.pack_propagate(False)
-        logo = ctk.CTkFrame(sb, fg_color="transparent")
-        logo.pack(fill="x", padx=22, pady=(26, 30))
-        ctk.CTkLabel(logo, text="✦", font=F(26, "bold"), text_color=ACCENT).pack(side="left")
-        ctk.CTkLabel(logo, text=" Accio", font=F(26, "bold"), text_color=TEXT).pack(side="left")
-        ctk.CTkLabel(logo, text=f" v{SHORT_VERSION} ", font=F(10, "bold"), fg_color=NAV_ACTIVE, text_color=ACCENT,
-                     corner_radius=6).pack(side="left", padx=8, pady=(8, 0))
+        brand = ctk.CTkFrame(sb, fg_color="transparent")
+        brand.pack(fill="x", padx=18, pady=(18, 16))
+        ctk.CTkLabel(brand, text="✦", width=30, height=30, corner_radius=8, fg_color=ACCENT, text_color="#FFFFFF",
+                     font=F(15, "bold")).pack(side="left")
+        ctk.CTkLabel(brand, text="Accio", font=F(17, "bold"), text_color=TEXT).pack(side="left", padx=10)
+        ctk.CTkLabel(brand, text=f"v{SHORT_VERSION}", font=F(11), text_color=MUTED).pack(side="left", pady=(3, 0))
 
+        ctk.CTkLabel(sb, text="WORKSPACE", font=F(11), text_color=MUTED, anchor="w").pack(fill="x", padx=20,
+                                                                                         pady=(4, 4))
         self.nav = {}
-        for name, icon in (("Analyze", "▦"), ("Single report", "▤"), ("Methods", "¶")):
-            b = ctk.CTkButton(sb, text=f"  {icon}    {name}", anchor="w", height=42, corner_radius=10,
-                              fg_color="transparent", hover_color=NAV_ACTIVE, text_color=TEXT, font=F(14),
+        for name, icon, _t1, _t2 in self.PAGES:
+            b = ctk.CTkButton(sb, text=f"{icon}    {name}", anchor="w", height=36, corner_radius=8,
+                              fg_color="transparent", hover_color=CARD2, text_color=INK2, font=F(14),
                               command=lambda n=name: self.show_page(n))
-            b.pack(fill="x", padx=14, pady=3)
+            b.pack(fill="x", padx=10, pady=1)
             self.nav[name] = b
 
-        bottom = ctk.CTkFrame(sb, fg_color="transparent")
-        bottom.pack(side="bottom", fill="x", padx=18, pady=22)
-        ctk.CTkLabel(bottom, text="APPEARANCE", font=F(10, "bold"), text_color=MUTED).pack(anchor="w")
-        self.theme_seg = ctk.CTkSegmentedButton(bottom, values=["☀ Light", "☾ Dark"], command=self.set_theme,
-                                                font=F(12), height=32, corner_radius=8, selected_color=ACCENT,
-                                                selected_hover_color=ACCENT_H, unselected_color=CARD2,
-                                                unselected_hover_color=NAV_ACTIVE, fg_color=CARD2,
-                                                text_color=(TEXT[0], TEXT[1]))
-        self.theme_seg.set("☾ Dark" if ctk.get_appearance_mode() == "Dark" else "☀ Light")
-        self.theme_seg.pack(fill="x", pady=(6, 16))
-        ctk.CTkLabel(bottom, text="🔒  Runs 100 % offline.\nNo report leaves this computer.", font=F(11),
-                     text_color=MUTED, justify="left").pack(anchor="w")
+        foot = ctk.CTkFrame(sb, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", padx=10, pady=(0, 14))
+        hline(foot, pady=(0, 12))
+        ctk.CTkLabel(foot, text="APPEARANCE", font=F(11), text_color=MUTED, anchor="w").pack(fill="x", padx=8)
+        self.theme_seg = seg(foot, ["☀  Light", "☾  Dark"], command=self.set_theme)
+        self.theme_seg.set("☾  Dark" if ctk.get_appearance_mode() == "Dark" else "☀  Light")
+        self.theme_seg.pack(fill="x", padx=8, pady=(6, 12))
+        ctk.CTkLabel(foot, text="Local · offline", font=F(12, "bold"), text_color=INK2, anchor="w").pack(fill="x", padx=8)
+        ctk.CTkLabel(foot, text="Nothing leaves this PC.", font=F(12), text_color=MUTED,
+                     anchor="w").pack(fill="x", padx=8)
 
     def show_page(self, name):
-        for n, f in self.pages.items():
-            if n == name:
-                f.tkraise()
+        self.pages[name].tkraise()
         for n, b in self.nav.items():
-            b.configure(fg_color=NAV_ACTIVE if n == name else "transparent",
-                        text_color=ACCENT if n == name else TEXT, font=F(14, "bold" if n == name else "normal"))
+            on = n == name
+            b.configure(fg_color=NAV_ACTIVE if on else "transparent", text_color=TEXT if on else INK2,
+                        hover_color=NAV_ACTIVE if on else CARD2, font=F(14, "bold" if on else "normal"))
 
     def set_theme(self, value):
         mode = "dark" if "Dark" in value else "light"
-        self.theme_seg.set("☾ Dark" if mode == "dark" else "☀ Light")
+        self.theme_seg.set("☾  Dark" if mode == "dark" else "☀  Light")
         ctk.set_appearance_mode(mode)
         save_settings(theme=mode)
         self.after(50, lambda: style_ttk(self))
 
     # ------------------------------------------------------------ analyze page
-    def _page_analyze(self, page):
-        ctk.CTkLabel(page, text="Analyze reports", font=F(26, "bold"), text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(page, text="Choose what to look for, load your reports, and run.", font=F(13),
-                     text_color=MUTED).pack(anchor="w", pady=(0, 16))
+    def _page_analyze(self, page, hdr):
+        self.open_btn = ghost_button(hdr, "Open Excel results", lambda: open_path(self.last_output), width=150,
+                                     state="disabled")
+        self.open_btn.pack(side="right")
 
         steps = ctk.CTkFrame(page, fg_color="transparent")
         steps.pack(fill="x")
@@ -702,80 +755,82 @@ class AccioApp(ctk.CTk):
 
         # 1 profile
         c1 = card(steps)
-        c1.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        c1.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
         step_title(c1, 1, "Search profile")
         self.profile_var = tk.StringVar()
         self.profile_menu = option_menu(c1, [], self.profile_var, lambda _: self._profile_changed(), width=300)
         self.profile_menu.pack(fill="x", padx=18, pady=(10, 6))
-        self.profile_desc = ctk.CTkLabel(c1, text="", font=F(11), text_color=MUTED, justify="left", anchor="w",
+        self.profile_desc = ctk.CTkLabel(c1, text="", font=F(12), text_color=MUTED, justify="left", anchor="w",
                                          wraplength=320)
         self.profile_desc.pack(fill="x", padx=18)
         bf = ctk.CTkFrame(c1, fg_color="transparent")
         bf.pack(fill="x", padx=18, pady=(10, 16), side="bottom")
         for i, (t, cmd) in enumerate((("Edit", self.edit_profile), ("New", self.new_profile),
                                       ("Copy", self.dup_profile), ("Delete", self.del_profile))):
-            ghost_button(bf, t, cmd).grid(row=0, column=i, sticky="we", padx=2)
+            b = ghost_button(bf, t, cmd)
+            if t == "Delete":
+                b.configure(text_color=_t("bad"))
+            b.grid(row=0, column=i, sticky="we", padx=2)
             bf.grid_columnconfigure(i, weight=1)
 
         # 2 reports
         c2 = card(steps)
-        c2.grid(row=0, column=1, sticky="nsew", padx=8)
+        c2.grid(row=0, column=1, sticky="nsew", padx=7)
         step_title(c2, 2, "Reports")
         self.mode = tk.StringVar(value=self.settings.get("mode_v2", "Excel / CSV"))
-        ctk.CTkSegmentedButton(c2, values=["Excel / CSV", "Folder of files"], variable=self.mode,
-                               command=lambda _: self._mode_changed(), font=F(12), height=32,
-                               selected_color=ACCENT, selected_hover_color=ACCENT_H, unselected_color=CARD2,
-                               unselected_hover_color=NAV_ACTIVE, fg_color=CARD2, text_color=(TEXT[0], TEXT[1])
-                               ).pack(fill="x", padx=18, pady=(10, 8))
+        seg(c2, ["Excel / CSV", "Folder of files"], command=lambda _: self._mode_changed(),
+            variable=self.mode).pack(fill="x", padx=18, pady=(10, 8))
         self.in_path = tk.StringVar(value=self.settings.get("last_input", ""))
         row = ctk.CTkFrame(c2, fg_color="transparent")
         row.pack(fill="x", padx=18)
-        self.in_label = ctk.CTkLabel(row, text="", font=F(12), text_color=TEXT, anchor="w", fg_color=CARD2,
+        self.in_label = ctk.CTkLabel(row, text="", font=F(13), text_color=TEXT, anchor="w", fg_color=FIELD,
                                      corner_radius=8, height=34)
         self.in_label.pack(side="left", fill="x", expand=True)
         ghost_button(row, "Browse", self.browse_input, width=80).pack(side="left", padx=(6, 0))
-        self.map_label = ctk.CTkLabel(c2, text="", font=ctk.CTkFont(family=MONO, size=11), text_color=MUTED, justify="left", anchor="w")
+        self.map_label = ctk.CTkLabel(c2, text="", font=ctk.CTkFont(family=MONO, size=11), text_color=MUTED,
+                                      justify="left", anchor="w")
         self.map_label.pack(fill="x", padx=18, pady=(8, 0))
         self.map_btn = ghost_button(c2, "⇄  Map columns…", self.open_mapper)
         self.map_btn.pack(fill="x", padx=18, pady=(8, 16), side="bottom")
 
         # 3 run
         c3 = card(steps)
-        c3.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        c3.grid(row=0, column=2, sticky="nsew", padx=(7, 0))
         step_title(c3, 3, "Run")
         self.out_path = tk.StringVar()
         row = ctk.CTkFrame(c3, fg_color="transparent")
         row.pack(fill="x", padx=18, pady=(10, 0))
-        self.out_label = ctk.CTkLabel(row, text="Excel file: choose a location", font=F(12), text_color=TEXT,
-                                      anchor="w", fg_color=CARD2, corner_radius=8, height=34)
+        self.out_label = ctk.CTkLabel(row, text="  Choose where to save", font=F(13), text_color=MUTED,
+                                      anchor="w", fg_color=FIELD, corner_radius=8, height=34)
         self.out_label.pack(side="left", fill="x", expand=True)
         ghost_button(row, "Save as", self.browse_output, width=80).pack(side="left", padx=(6, 0))
         self.include_text = tk.BooleanVar(value=True)
-        ctk.CTkSwitch(c3, text="Include highlighted report text", variable=self.include_text, font=F(12),
-                      text_color=TEXT, progress_color=ACCENT).pack(anchor="w", padx=18, pady=10)
-        self.run_btn = accent_button(c3, "✦   Accio!   Run analysis", self.run_batch, height=44)
+        ctk.CTkCheckBox(c3, text="Include highlighted report text", variable=self.include_text, font=F(13),
+                        text_color=TEXT, fg_color=ACCENT, hover_color=ACCENT_H, border_color=LINE2,
+                        checkbox_width=16, checkbox_height=16, corner_radius=4, border_width=1
+                        ).pack(anchor="w", padx=18, pady=12)
+        self.run_btn = accent_button(c3, "Run analysis", self.run_batch, height=38)
         self.run_btn.pack(fill="x", padx=18)
-        self.progress = ctk.CTkProgressBar(c3, height=6, progress_color=ACCENT, fg_color=CARD2)
+        self.progress = ctk.CTkProgressBar(c3, height=6, corner_radius=4, progress_color=ACCENT, fg_color=BORDER)
         self.progress.set(0)
-        self.progress.pack(fill="x", padx=18, pady=(10, 16))
+        self.progress.pack(fill="x", padx=18, pady=(12, 16))
 
-        # stats
-        stats = ctk.CTkFrame(page, fg_color="transparent")
-        stats.pack(fill="x", pady=16)
+        # stats — Percival .tiles (one bordered strip, divided)
+        tiles = card(page)
+        tiles.pack(fill="x", pady=18)
         self.stat = {}
         for i, (key, cap) in enumerate((("N", "Reports analysed"), ("Likely", "Likely"),
                                         ("Possible", "Possible"), ("Unlikely", "Unlikely"))):
-            stats.grid_columnconfigure(i, weight=1, uniform="t")
-            b = card(stats)
-            b.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
-            if key != "N":
-                ctk.CTkFrame(b, width=4, height=40, fg_color=CLS_FG[key], corner_radius=2).pack(
-                    side="left", padx=(14, 0), pady=14)
-            inner = ctk.CTkFrame(b, fg_color="transparent")
-            inner.pack(side="left", padx=14, pady=10)
-            num = ctk.CTkLabel(inner, text="—", font=F(26, "bold"), text_color=TEXT if key == "N" else CLS_FG[key])
+            tiles.grid_columnconfigure(i * 2, weight=1, uniform="t")
+            if i:
+                ctk.CTkFrame(tiles, width=1, height=20, fg_color=BORDER, corner_radius=0).grid(row=0, column=i * 2 - 1,
+                                                                                   sticky="ns", pady=1)
+            t = ctk.CTkFrame(tiles, fg_color="transparent")
+            t.grid(row=0, column=i * 2, sticky="nsew", padx=18, pady=12)
+            num = ctk.CTkLabel(t, text="—", font=F(24, "bold"), height=30,
+                               text_color=TEXT if key == "N" else CLS_FG[key])
             num.pack(anchor="w")
-            sub = ctk.CTkLabel(inner, text=cap, font=F(12), text_color=MUTED)
+            sub = ctk.CTkLabel(t, text=cap, font=F(12), text_color=MUTED, height=16)
             sub.pack(anchor="w")
             self.stat[key] = (num, sub, cap)
 
@@ -785,42 +840,32 @@ class AccioApp(ctk.CTk):
         bar = ctk.CTkFrame(res, fg_color="transparent")
         bar.pack(fill="x", padx=18, pady=(14, 10))
         ctk.CTkLabel(bar, text="Results", font=F(15, "bold"), text_color=TEXT).pack(side="left")
-        self.filter_seg = ctk.CTkSegmentedButton(bar, values=["All", *CLASSES], command=self._set_filter, font=F(12),
-                                                 height=30, selected_color=ACCENT, selected_hover_color=ACCENT_H,
-                                                 unselected_color=CARD2, unselected_hover_color=NAV_ACTIVE,
-                                                 fg_color=CARD2, text_color=(TEXT[0], TEXT[1]))
+        self.filter_seg = seg(bar, ["All", *CLASSES], command=self._set_filter)
         self.filter_seg.set("All")
-        self.filter_seg.pack(side="left", padx=18)
-        self.open_btn = ghost_button(bar, "Open Excel", lambda: open_path(self.last_output), width=110,
-                                     state="disabled")
-        self.open_btn.pack(side="right")
-        self.search = ctk.CTkEntry(bar, placeholder_text="Search MRN, accession or concept…", width=280,
-                                   height=32, corner_radius=8, border_color=BORDER, fg_color=CARD2, text_color=TEXT,
-                                   font=F(12))
-        self.search.pack(side="right", padx=10)
+        self.filter_seg.pack(side="left", padx=16)
+        self.search = entry(bar, placeholder_text="Search MRN, accession or concept…", width=300, height=32)
+        self.search.pack(side="right")
         self.search.bind("<KeyRelease>", lambda e: self._fill_tree())
+        hline(res)
         cols = ("MRN", "Accession", "Report date", "Classification", "Score", "Concepts found")
-        frame, self.tree = make_tree(res, cols, (130, 140, 140, 150, 80, 520))
-        frame.pack(fill="both", expand=True, padx=14, pady=(0, 6))
+        frame, self.tree = make_tree(res, cols, (130, 140, 130, 130, 70, 520))
+        frame.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         for c in cols:
-            self.tree.heading(c, text=c.upper(), command=lambda c=c: self._sort(c))
+            self.tree.heading(c, text=c, command=lambda c=c: self._sort(c))
         self.tree.bind("<Double-1>", self._open_report)
+        hline(res)
         self.status = ctk.CTkLabel(res, text="Double-click a row to read the report with highlighted evidence.",
-                                   font=F(11), text_color=MUTED, anchor="w")
-        self.status.pack(fill="x", padx=18, pady=(0, 10))
+                                   font=F(12), text_color=MUTED, anchor="w")
+        self.status.pack(fill="x", padx=18, pady=8)
         self._mode_changed(save=False)
 
     # ------------------------------------------------------------ single report page
-    def _page_single(self, page):
-        top = ctk.CTkFrame(page, fg_color="transparent")
-        top.pack(fill="x")
-        ctk.CTkLabel(top, text="Single report", font=F(26, "bold"), text_color=TEXT).pack(side="left")
-        accent_button(top, "Analyze   Ctrl+Enter", self.analyze_one, width=190).pack(side="right")
-        ghost_button(top, "Clear", lambda: self.try_in.delete("1.0", "end"), width=80).pack(side="right", padx=8)
-        self.try_pill = ctk.CTkLabel(top, text="", font=F(13, "bold"), corner_radius=14, height=30, width=10)
-        self.try_pill.pack(side="right", padx=12)
-        ctk.CTkLabel(page, text="Paste one report to test and fine-tune the active profile.", font=F(13),
-                     text_color=MUTED).pack(anchor="w", pady=(0, 12))
+    def _page_single(self, page, hdr):
+        accent_button(hdr, "Analyze   Ctrl+Enter", self.analyze_one, width=180).pack(side="right")
+        ghost_button(hdr, "Clear", lambda: self.try_in.delete("1.0", "end"), width=70).pack(side="right", padx=8)
+        self.try_pill = ctk.CTkLabel(hdr, text="", font=F(12, "bold"), corner_radius=11, height=24, width=10,
+                                     fg_color="transparent")
+        self.try_pill.pack(side="right", padx=10)
 
         grid = ctk.CTkFrame(page, fg_color="transparent")
         grid.pack(fill="both", expand=True)
@@ -829,39 +874,34 @@ class AccioApp(ctk.CTk):
         grid.grid_rowconfigure(1, weight=2)
 
         a = card(grid)
-        a.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        ctk.CTkLabel(a, text="REPORT TEXT", font=F(10, "bold"), text_color=MUTED).pack(anchor="w", padx=18, pady=(12, 0))
+        a.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        ctk.CTkLabel(a, text="Report text", font=F(13, "bold"), text_color=INK2).pack(anchor="w", padx=18, pady=(12, 4))
+        hline(a)
         self.try_in = ThemedText(a, undo=True)
-        self.try_in.pack(fill="both", expand=True, padx=6, pady=(0, 10))
+        self.try_in.pack(fill="both", expand=True, padx=4, pady=(0, 8))
         self.try_in.bind("<Control-Return>", lambda e: (self.analyze_one(), "break")[1])
 
         b = card(grid)
-        b.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        b.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
         lg = ctk.CTkFrame(b, fg_color="transparent")
-        lg.pack(fill="x", padx=18, pady=(12, 0))
-        ctk.CTkLabel(lg, text="HIGHLIGHTED", font=F(10, "bold"), text_color=MUTED).pack(side="left")
-        for fgbg, txt in ((HL_NEG, "negated"), (HL_UNC, "uncertain / history"), (HL_AFF, "counted")):
-            if txt == "negated":
-                ctk.CTkLabel(lg, text=f" {txt} ", font=F(11, "bold"), text_color=fgbg).pack(side="right", padx=3)
-            else:
-                ctk.CTkLabel(lg, text=f" {txt} ", font=F(11, "bold"), fg_color=fgbg[0], text_color=fgbg[1],
-                             corner_radius=6).pack(side="right", padx=3)
+        lg.pack(fill="x", padx=18, pady=(12, 4))
+        ctk.CTkLabel(lg, text="Highlighted", font=F(13, "bold"), text_color=INK2).pack(side="left")
+        ctk.CTkLabel(lg, text=" negated ", font=F(12), text_color=HL_NEG).pack(side="right", padx=2)
+        for (bg, fg), txt in ((HL_UNC, "uncertain / history"), (HL_AFF, "counted")):
+            ctk.CTkLabel(lg, text=f"  {txt}  ", font=F(12, "bold"), fg_color=bg, text_color=fg, corner_radius=6,
+                         height=22).pack(side="right", padx=3)
+        hline(b)
         self.try_view = ThemedText(b, state="disabled")
-        self.try_view.pack(fill="both", expand=True, padx=6, pady=(0, 10))
+        self.try_view.pack(fill="both", expand=True, padx=4, pady=(0, 8))
 
         c = card(grid)
-        c.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(16, 0))
+        c.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(14, 0))
         self.try_expl = ThemedText(c, mono=True, state="disabled")
-        self.try_expl.pack(fill="both", expand=True, padx=6, pady=8)
+        self.try_expl.pack(fill="both", expand=True, padx=4, pady=6)
 
     # ------------------------------------------------------------ methods page
-    def _page_methods(self, page):
-        top = ctk.CTkFrame(page, fg_color="transparent")
-        top.pack(fill="x")
-        ctk.CTkLabel(top, text="Methods", font=F(26, "bold"), text_color=TEXT).pack(side="left")
-        accent_button(top, "Copy paragraph", self._copy_methods, width=170).pack(side="right")
-        ctk.CTkLabel(page, text="An auto-generated description of the active profile — adapt it for your manuscript.",
-                     font=F(13), text_color=MUTED).pack(anchor="w", pady=(0, 12))
+    def _page_methods(self, page, hdr):
+        accent_button(hdr, "Copy paragraph", self._copy_methods, width=150).pack(side="right")
         c = card(page)
         c.pack(fill="both", expand=True)
         self.methods = ThemedText(c, size=12, spacing2=5, padx=26, pady=20)
@@ -1013,7 +1053,7 @@ class AccioApp(ctk.CTk):
 
     def _set_output(self, p):
         self.out_path.set(p)
-        self.out_label.configure(text=f"  {short_path(Path(p).name, 34)}")
+        self.out_label.configure(text=f"  {short_path(Path(p).name, 34)}", text_color=TEXT)
 
     def browse_output(self):
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
@@ -1072,7 +1112,7 @@ class AccioApp(ctk.CTk):
         self.status.configure(text=f"Analysed {i:,} of {n:,} reports…")
 
     def _reset_run(self):
-        self.run_btn.configure(state="normal", text="✦   Accio!   Run analysis")
+        self.run_btn.configure(state="normal", text="Run analysis")
 
     def _done(self, results, out, secs):
         self.results, self.last_output = results, out
@@ -1130,11 +1170,9 @@ class AccioApp(ctk.CTk):
         win.geometry("960x760")
         head = ctk.CTkFrame(win, fg_color="transparent")
         head.pack(fill="x", padx=24, pady=(20, 10))
-        ctk.CTkLabel(head, text=f"MRN {r.meta['MRN']}" if r.meta.get("MRN") else r.report_id, font=F(22, "bold"),
+        ctk.CTkLabel(head, text=f"MRN {r.meta['MRN']}" if r.meta.get("MRN") else r.report_id, font=F(19, "bold"),
                      text_color=TEXT).pack(side="left")
-        ctk.CTkLabel(head, text=f"  {r.classification}  ·  {r.score:g}  ", font=F(13, "bold"), corner_radius=14,
-                     height=30, fg_color=CLS_BG[r.classification], text_color=CLS_FG[r.classification]).pack(
-            side="left", padx=14)
+        pill(head, r.classification, f"{r.classification} · {r.score:g}").pack(side="left", padx=14)
         meta = "   ·   ".join(f"{k}: {v}" for k, v in r.meta.items() if k != "MRN" and v) or r.source
         ctk.CTkLabel(win, text=meta, font=F(12), text_color=MUTED).pack(anchor="w", padx=24)
         a = card(win)
@@ -1154,7 +1192,7 @@ class AccioApp(ctk.CTk):
             return messagebox.showwarning(APP_NAME, "Choose or create a search profile first.")
         r = analyze(self.try_in.get("1.0", "end-1c"), prof, "pasted")
         show_highlighted(self.try_view, r)
-        self.try_pill.configure(text=f"   {r.classification}  ·  {r.score:g}   ", fg_color=CLS_BG[r.classification],
+        self.try_pill.configure(text=f"  {r.classification} · {r.score:g}  ", fg_color=CLS_PILL[r.classification],
                                 text_color=CLS_FG[r.classification])
         show_explanation(self.try_expl, r)
 

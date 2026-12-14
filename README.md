@@ -13,7 +13,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 To share Accio with colleagues who don't have Python, run **`Build_Accio_exe.bat`**. It creates `dist\Accio\Accio.exe`; copy the whole `dist\Accio` folder to their PC.
 
 ## What's new in v1.1
-- **New modern interface**: sidebar navigation, rounded cards, and a 1-2-3 workflow (profile → reports → run)
+- **Interface uses the Percival design system**: same colour tokens, sidebar, header bar, cards, segmented controls, stat tiles and pills; dark mode by default
 - **Light / Dark mode** switch in the sidebar (remembered)
 - **Column mapping screen** for Excel/CSV exports: preview your sheet and choose which column is the **MRN** and the **Report text** (required), plus **Accession number** and **Report date** (optional). Accio guesses these automatically and remembers your choice.
 - The Excel output starts with MRN · Accession · Report date
