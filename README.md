@@ -1,4 +1,4 @@
-# ✦ Accio
+# ✦ Accio v1.1
 
 *Summon the reports you're looking for.*
 
@@ -12,6 +12,13 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 4. Double-click **`Accio.bat`** whenever you want to use Accio.
 
 To share Accio with colleagues who don't have Python, run **`Build_Accio_exe.bat`**. It creates `dist\Accio\Accio.exe`; copy the whole `dist\Accio` folder to their PC.
+
+## What's new in v1.1
+- Redesigned interface: workflow sidebar (profile → data → output → run) and research-style results
+- **Light / dark mode** — the toggle at the top right is remembered between sessions
+- Summary cards with counts and percentages, plus live filtering of the results table
+- **Methods tab**: auto-generated Methods paragraph for your manuscript, with a copy button
+- Remembers your last profile and input mode
 
 ## Using it
 

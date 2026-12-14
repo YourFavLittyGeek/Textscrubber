@@ -104,7 +104,7 @@ def export(results, profile, path, include_text=True):
     sm.column_dimensions["A"].width = 30
     sm.column_dimensions["B"].width = 14
     sm.column_dimensions["C"].width = 12
-    sm["A1"] = f"Accio — {profile.name}"
+    sm["A1"] = f"Accio v1.1 — {profile.name}"
     sm["A1"].font = Font(bold=True, size=16, color="4B2E83")
     sm["A2"] = f"Generated {datetime.now():%Y-%m-%d %H:%M} · {len(results)} reports"
     sm["A4"], sm["B4"], sm["C4"] = "Classification", "Reports", "%"
