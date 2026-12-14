@@ -150,3 +150,119 @@ def review_sample(results, per_class=None, seed=2026):
         out += rng.sample(pool, min(n, len(pool)))
     rng.shuffle(out)          # blind the reviewer to Accio's class order
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Inter-rater agreement
+# --------------------------------------------------------------------------- #
+def kappa(a, b):
+    """Cohen's kappa between two lists of booleans."""
+    n = len(a)
+    if not n:
+        return float("nan")
+    po = sum(x == y for x, y in zip(a, b)) / n
+    pa, pb = sum(a) / n, sum(b) / n
+    pe = pa * pb + (1 - pa) * (1 - pb)
+    return (po - pe) / (1 - pe) if pe != 1 else float("nan")
+
+
+def inter_rater(results, labels1, labels2, key):
+    """Reviewer 1 vs reviewer 2, and Accio vs each, on the reports both reviewers labelled."""
+    common = [k for k in labels1 if k in labels2]
+    by_key = {}
+    for r in results:
+        k = (r.meta.get(key) or (r.report_id if key == "MRN" else "")).strip()
+        by_key.setdefault(k, r)
+    common_r = [k for k in common if k in by_key]
+    r1 = [labels1[k] for k in common_r]
+    r2 = [labels2[k] for k in common_r]
+    acc_strict = [by_key[k].classification == "Likely" for k in common_r]
+    acc_len = [by_key[k].classification != "Unlikely" for k in common_r]
+    return {
+        "n": len(common_r),
+        "Reviewer 1 vs Reviewer 2": kappa(r1, r2),
+        "Accio (Likely) vs Reviewer 1": kappa(acc_strict, r1),
+        "Accio (Likely) vs Reviewer 2": kappa(acc_strict, r2),
+        "Accio (Likely+Possible) vs Reviewer 1": kappa(acc_len, r1),
+        "Accio (Likely+Possible) vs Reviewer 2": kappa(acc_len, r2),
+        "Raw agreement R1–R2": (sum(x == y for x, y in zip(r1, r2)) / len(r1)) if r1 else float("nan"),
+        "disagreements": [k for k in common_r if labels1[k] != labels2[k]],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Learned weights (L2-regularised logistic regression, pure Python)
+# --------------------------------------------------------------------------- #
+def _features(result, concept_names):
+    """Best certainty-weighted strength of each concept in a report, in [0, 1.5]."""
+    best = {}
+    for h in result.hits:
+        if h.negated or h.other_person:
+            continue
+        f = 0.5 if h.uncertain else 0.75 if h.probable else 1.0
+        f *= 0.5 if h.section == "history" else 1.0
+        best[h.concept] = max(best.get(h.concept, 0), f)
+    return [best.get(c, 0.0) for c in concept_names]
+
+
+def fit_logistic(X, y, l2=1.0, iters=3000, lr=0.3):
+    n, d = len(X), len(X[0]) if X else 0
+    w, b = [0.0] * d, 0.0
+    for _ in range(iters):
+        gw, gb = [0.0] * d, 0.0
+        for xi, yi in zip(X, y):
+            z = b + sum(wj * xj for wj, xj in zip(w, xi))
+            p = 1 / (1 + math.exp(-max(-30, min(30, z))))
+            e = p - yi
+            gb += e
+            for j in range(d):
+                gw[j] += e * xi[j]
+        b -= lr * gb / n
+        for j in range(d):
+            w[j] -= lr * (gw[j] / n + l2 * w[j] / n)
+    return w, b
+
+
+def learn_weights(results, labels, key, profile):
+    """Fit concept weights on labelled reports; return a suggested profile dict and a summary."""
+    matched = match_labels(results, labels, key)
+    names = [c.name for c in profile.concepts]
+    X = [_features(r, names) for r, _ in matched]
+    y = [1 if t else 0 for _, t in matched]
+    if len(set(y)) < 2 or len(y) < 10:
+        raise ValueError("Need at least 10 labelled reports including both positives and negatives.")
+    w, b = fit_logistic(X, y)
+    # scale log-odds to Accio points so the largest |weight| equals the profile's largest |weight|
+    old_max = max((abs(c.weight) for c in profile.concepts), default=1) or 1
+    new_max = max((abs(x) for x in w), default=1) or 1
+    scale = old_max / new_max
+    pts = [round(x * scale, 1) for x in w]
+    # choose thresholds on the new score: Youden-optimal (Likely) and 90 %-sensitivity (Possible)
+    scores = [sum(p * x for p, x in zip(pts, xi)) for xi in X]
+    cuts = sorted(set(scores))
+    best, sens90 = None, None
+    for c in cuts:
+        m = metrics([(s >= c and s > 0, bool(t)) for s, t in zip(scores, y)])
+        se, sp = m["Sensitivity"][0], m["Specificity"][0]
+        if se == se and sp == sp:
+            j = se + sp - 1
+            if best is None or j > best[0]:
+                best = (j, c, se, sp)
+            if se >= 0.9:
+                sens90 = c
+    likely = best[1] if best else profile.likely_threshold
+    possible = min(sens90 if sens90 is not None else likely, likely)
+    d = profile.to_dict()
+    d["name"] = f"{profile.name} (learned)"
+    d["description"] = (f"Weights learned by logistic regression from {len(y)} labelled reports "
+                        f"({sum(y)} positive). Original profile: {profile.name}. " + profile.description)
+    for c, p in zip(d["concepts"], pts):
+        c["weight"] = p
+    d["impression_bonus"] = 1.0      # thresholds were fitted on unboosted scores
+    d["likely_threshold"] = round(likely, 2)
+    d["possible_threshold"] = round(possible, 2)
+    summary = {"n": len(y), "positives": sum(y),
+               "weights": list(zip(names, [c.weight for c in profile.concepts], pts)),
+               "likely": d["likely_threshold"], "possible": d["possible_threshold"],
+               "youden": best}
+    return d, summary

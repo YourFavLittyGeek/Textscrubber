@@ -18,7 +18,9 @@ import customtkinter as ctk
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import export, export_review, export_validation
-from .research import parse_label, review_sample, sha256_file, validate
+from .research import inter_rater, learn_weights, parse_label, review_sample, sha256_file, validate
+from .project import AUTOSAVE_NAME, load_project, save_project
+from . import ai
 from .ingest import guess_mapping, read_folder, read_table, sheet_names, table_preview
 
 SHORT_VERSION = ".".join(__version__.split(".")[:2])
@@ -366,7 +368,12 @@ def show_explanation(w: tk.Text, result):
     for h in result.hits:
         w.insert("end", f"{h.concept[:28]:<30}")
         w.insert("end", f" {h.term} ", hit_tag(h))
-        w.insert("end", f"   {h.status} · {h.section} · {h.contribution:+g} pts\n", "muted")
+        ch = f" · {h.change}" if h.change else ""
+        w.insert("end", f"   {h.status} · {h.section}{ch} · {h.contribution:+g} pts\n", "muted")
+    if result.meta.get("AI verdict"):
+        w.insert("end", f"\nAI second reader ({result.meta.get('AI model', '')}): ", "h1")
+        w.insert("end", f"{result.meta['AI verdict']} · confidence {result.meta.get('AI confidence', '—')}\n")
+        w.insert("end", f"“{result.meta.get('AI evidence', '')}”\n", "muted")
     w.configure(state="disabled")
 
 
@@ -387,9 +394,16 @@ def methods_text(prof: Profile) -> str:
         f"mentions referring to "
         f"prior examinations ×{F_HISTORICAL:g}, and mentions within the clinical-history/indication section "
         f"×{F_HISTORY_SECTION:g}; mentions in the impression/conclusion section were weighted "
-        f"×{prof.impression_bonus:g}. Each concept contributed once per report (its highest-weighted mention). "
+        f"×{prof.impression_bonus:g}. "
+        + ("Single-word terms of seven or more letters were also matched with tolerance for one spelling error "
+           "(two for words of eleven or more letters; Damerau–Levenshtein distance); such matches are flagged "
+           "as typo-matched. " if prof.fuzzy else "Only exact spellings were matched. ")
+        + f"Temporal descriptors (new, increased, decreased, stable, resolved) were recorded for each mention. "
+        f"Each concept contributed once per report (its highest-weighted mention). "
         f"Reports scoring ≥ {prof.likely_threshold:g} were classified as Likely, ≥ {prof.possible_threshold:g} "
-        f"as Possible, and otherwise as Unlikely.{req}"
+        f"as Possible, and otherwise as Unlikely.{req} Where used, a locally run large language model "
+        f"(via Ollama, without data leaving the computer) acted as a second reader for reports classified as "
+        f"Possible; its verdict was accepted only with a verbatim supporting quote from the report."
     )
 
 
@@ -638,6 +652,11 @@ class ProfileEditor(ctk.CTkToplevel):
             ctk.CTkLabel(g, text=lbl, font=F(12), text_color=MUTED).grid(row=2, column=i * 2, sticky="w", pady=(8, 0))
             entry(g, textvariable=var, width=70).grid(row=2, column=i * 2 + 1, sticky="w",
                                                                            padx=10, pady=(8, 0))
+        self.fuzzy = ctk.CTkSwitch(g, text="Tolerate typos (e.g. “microhemorrages”)", font=F(12),
+                                   text_color=TEXT, progress_color=ACCENT)
+        if profile.fuzzy:
+            self.fuzzy.select()
+        self.fuzzy.grid(row=3, column=0, columnspan=6, sticky="w", pady=(10, 0))
         g.grid_columnconfigure(6, weight=1)
 
         bot = ctk.CTkFrame(self, fg_color="transparent")
@@ -762,6 +781,7 @@ class ProfileEditor(ctk.CTkToplevel):
                 "name": name, "description": self.desc.get(),
                 "likely_threshold": float(self.likely.get()), "possible_threshold": float(self.possible.get()),
                 "impression_bonus": float(self.bonus.get()), "concepts": self.concepts, "required_groups": groups,
+                "fuzzy": bool(self.fuzzy.get()),
             })
         except Exception as e:
             return messagebox.showerror(APP_NAME, f"Profile is not valid:\n{e}", parent=self)
@@ -827,6 +847,9 @@ class AccioApp(ctk.CTk):
         self.load_profiles(Path(self.settings["profile"]) if self.settings.get("profile") else None)
         self._update_source_label()
         self.after(100, self._poll)
+        last = data_dir() / AUTOSAVE_NAME
+        if last.exists():
+            self.after(400, lambda: self.open_project(str(last), quiet=True))
 
     def _poll(self):
         """Run UI updates posted by the worker thread (Tk is not thread-safe)."""
@@ -907,6 +930,10 @@ class AccioApp(ctk.CTk):
         self.open_btn = ghost_button(hdr, "Open Excel results", lambda: open_path(self.last_output), width=150,
                                      state="disabled")
         self.open_btn.pack(side="right")
+        self.ai_btn = ghost_button(hdr, "AI second reader…", self.ai_review, width=150, state="disabled")
+        self.ai_btn.pack(side="right", padx=(0, 8))
+        ghost_button(hdr, "Save project", self.save_project_as, width=110).pack(side="right", padx=(0, 8))
+        ghost_button(hdr, "Open project", self.open_project, width=110).pack(side="right", padx=(0, 8))
 
         steps = ctk.CTkFrame(page, fg_color="transparent")
         steps.pack(fill="x")
@@ -1007,8 +1034,8 @@ class AccioApp(ctk.CTk):
         self.search.pack(side="right")
         self.search.bind("<KeyRelease>", lambda e: self._fill_tree())
         hline(res)
-        cols = ("MRN", "Accession", "Report date", "Classification", "Score", "Concepts found")
-        frame, self.tree = make_tree(res, cols, (130, 140, 130, 130, 70, 520))
+        cols = ("MRN", "Accession", "Report date", "Classification", "Score", "AI", "Concepts found")
+        frame, self.tree = make_tree(res, cols, (130, 140, 120, 120, 70, 90, 480))
         frame.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         for c in cols:
             self.tree.heading(c, text=c, command=lambda c=c: self._sort(c))
@@ -1079,7 +1106,13 @@ class AccioApp(ctk.CTk):
         step_title(b, 2, "Load the expert labels",
                    "Any Excel/CSV with an MRN or accession column and a label column\n"
                    "(1/0, yes/no, positive/negative). The review sample works as-is.")
-        ghost_button(b, "Load labels…", self.load_labels).pack(anchor="w", padx=18, pady=16)
+        bb = ctk.CTkFrame(b, fg_color="transparent")
+        bb.pack(anchor="w", padx=18, pady=16)
+        ghost_button(bb, "Load labels…", self.load_labels).pack(side="left")
+        self.rater2_btn = ghost_button(bb, "Load second reviewer…", self.load_second_rater, state="disabled")
+        self.rater2_btn.pack(side="left", padx=8)
+        self.learn_btn = ghost_button(bb, "Learn weights → new profile", self.learn_profile, state="disabled")
+        self.learn_btn.pack(side="left")
 
         res = card(page)
         res.pack(fill="both", expand=True, pady=(18, 0))
@@ -1152,7 +1185,11 @@ class AccioApp(ctk.CTk):
     def _labels_loaded(self, labels, key, unknown):
         self.val = validate(self.results, labels, key)
         self.val["unknown"] = unknown
+        self.labels1 = labels
         self.val_save_btn.configure(state="normal")
+        self.rater2_btn.configure(state="normal")
+        self.learn_btn.configure(state="normal")
+        self._autosave()
         self._show_validation()
 
     def _show_validation(self):
@@ -1173,7 +1210,43 @@ class AccioApp(ctk.CTk):
                                      f"{self.val['key']}"
                                      + (f" · {self.val['unknown']} labels not recognised (left out)"
                                         if self.val.get("unknown") else "")
-                                     + f" · {len(self.val['errors'])} disagreements to review")
+                                     + f" · {len(self.val['errors'])} disagreements to review"
+                                     + self._ir_text())
+
+    def _ir_text(self):
+        ir = self.val.get("inter_rater") if self.val else None
+        if not ir:
+            return ""
+        k = next((v for n, v in ir.items() if n.startswith("Reviewer 1 vs")), float("nan"))
+        return f"\nInter-rater: {ir['n']} reports labelled by both · κ = " + ("—" if k != k else f"{k:.2f}")
+
+    def load_second_rater(self):
+        p = filedialog.askopenfilename(title="Second reviewer's labels", filetypes=[("Spreadsheets", "*.xlsx *.csv")])
+        if p:
+            LabelsDialog(self, p, self._rater2_loaded)
+
+    def _rater2_loaded(self, labels, key, unknown):
+        if key != self.val["key"]:
+            return messagebox.showwarning(APP_NAME, f"Match both reviewers by the same identifier "
+                                                    f"({self.val['key']}).")
+        self.val["inter_rater"] = inter_rater(self.results, self.labels1, labels, key)
+        self._show_validation()
+
+    def learn_profile(self):
+        prof = self.current_profile()
+        try:
+            d, summary = learn_weights(self.results, self.labels1, self.val["key"], prof)
+        except ValueError as e:
+            return messagebox.showwarning(APP_NAME, str(e))
+        path = profiles_dir() / (safe_filename(d["name"]) + ".json")
+        Profile.from_dict(d).save(path)
+        self.load_profiles(path)
+        messagebox.showinfo(APP_NAME, f"Saved a new profile “{d['name']}” from {summary['n']} labelled reports "
+                                      f"({summary['positives']} positive).\n\n"
+                                      + "\n".join(f"{n}: {o:+g} → {w:+g}" for n, o, w in summary["weights"])
+                                      + f"\n\nLikely ≥ {summary['likely']:g} · Possible ≥ {summary['possible']:g}\n\n"
+                                      "Your original profile is unchanged. Re-run the analysis with the new profile "
+                                      "and validate it on a DIFFERENT labelled sample before reporting it.")
 
     def save_validation(self):
         prof = self.current_profile()
@@ -1392,6 +1465,7 @@ class AccioApp(ctk.CTk):
                         "Empty reports skipped": "yes (rows with no report text)" if is_table else "n/a"}
             try:
                 export(results, prof, out, include_text=inc, run_info=run_info)
+                self.run_info, self.inc_text = run_info, inc
             except PermissionError:
                 raise PermissionError(f"Cannot write {out}.\nIs the file open in Excel? Close it and try again.")
             secs = (datetime.now() - t0).total_seconds()
@@ -1421,6 +1495,93 @@ class AccioApp(ctk.CTk):
         self.status.configure(text=f"Done — {n:,} reports in {secs:.1f} s · saved to {out} · "
                                    "double-click a row to read the report.")
         self._fill_tree()
+        self.ai_btn.configure(state="normal")
+        self._autosave()
+
+    # ------------------------------------------------------------ projects
+    def _project_extra(self):
+        return {"last_output": self.last_output, "input": self.in_path.get(), "mapping": self.mapping}
+
+    def _autosave(self):
+        try:
+            save_project(data_dir() / AUTOSAVE_NAME, self.results, self.current_profile(), self._project_extra())
+        except Exception:
+            traceback.print_exc()
+
+    def save_project_as(self):
+        if not self.results:
+            return messagebox.showwarning(APP_NAME, "Nothing to save yet — run an analysis first.")
+        p = filedialog.asksaveasfilename(defaultextension=".accio", filetypes=[("Accio project", "*.accio")],
+                                         initialfile=f"Accio project {datetime.now():%Y-%m-%d}.accio")
+        if p:
+            save_project(p, self.results, self.current_profile(), self._project_extra())
+            self.status.configure(text=f"Project saved to {p}")
+
+    def open_project(self, path=None, quiet=False):
+        p = path or filedialog.askopenfilename(filetypes=[("Accio project", "*.accio")])
+        if not p:
+            return
+        try:
+            data = load_project(p)
+        except Exception as e:
+            if not quiet:
+                messagebox.showerror(APP_NAME, f"Cannot open project:\n{e}")
+            return
+        if not data["results"]:
+            return
+        self._done(data["results"], data.get("last_output"), 0)
+        self.open_btn.configure(state="normal" if data.get("last_output") and Path(data["last_output"]).exists()
+                                else "disabled")
+        self.status.configure(text=f"{'Restored last session' if quiet else 'Opened project'} — "
+                                   f"{len(data['results']):,} reports (saved {data.get('saved', '')}, profile "
+                                   f"“{(data.get('profile') or {}).get('name', '?')}”). Double-click a row to read it.")
+
+    # ------------------------------------------------------------ AI second reader
+    def ai_review(self):
+        prof = self.current_profile()
+        host = self.settings.get("ai_host", ai.DEFAULT_HOST)
+        try:
+            models = ai.status(host)
+        except Exception:
+            return messagebox.showinfo(APP_NAME, "The AI second reader needs Ollama running on this computer.\n\n"
+                                                 "1. Install Ollama from ollama.com\n"
+                                                 f"2. In a terminal run:  ollama pull {ai.DEFAULT_MODEL}\n"
+                                                 "3. Press this button again.\n\n"
+                                                 "Reports never leave this computer.")
+        if not models:
+            return messagebox.showinfo(APP_NAME, f"Ollama is running but has no model.\nRun:  ollama pull "
+                                                 f"{ai.DEFAULT_MODEL}")
+        want = self.settings.get("ai_model", ai.DEFAULT_MODEL)
+        model = want if want in models else models[0]
+        n = sum(r.classification == "Possible" for r in self.results)
+        if not n:
+            return messagebox.showinfo(APP_NAME, "There are no Possible reports to review.")
+        if not messagebox.askyesno(APP_NAME, f"Ask the local model “{model}” to read the {n:,} Possible reports?\n\n"
+                                             "This can take several seconds per report. Accio's own classification "
+                                             "is not changed; the AI verdict is added as extra columns."):
+            return
+        self.ai_btn.configure(state="disabled", text="AI reading…")
+
+        def work():
+            def prog(i, total):
+                self._ui(lambda: self.status.configure(text=f"AI second reader: {i:,} of {total:,}…"))
+            try:
+                ai.review_many(self.results, prof, model=model, host=host, progress=prog)
+                if self.last_output:
+                    export(self.results, prof, self.last_output, include_text=getattr(self, "inc_text", True),
+                           run_info=getattr(self, "run_info", None))
+                self._ui(self._ai_done)
+            except Exception as e:
+                traceback.print_exc()
+                self._ui(self._failed, e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ai_done(self):
+        self.ai_btn.configure(state="normal", text="AI second reader…")
+        self._fill_tree()
+        self._autosave()
+        self.status.configure(text="AI second reader finished — see the AI column"
+                                   + (" (Excel file updated)." if self.last_output else "."))
 
     def _failed(self, e):
         self._reset_run()
@@ -1439,7 +1600,7 @@ class AccioApp(ctk.CTk):
                 continue
             concepts = ", ".join(f"{k} ({v:+g})" for k, v in r.found.items())
             vals = (r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.meta.get("Report date", ""),
-                    r.classification, f"{r.score:g}", concepts)
+                    r.classification, f"{r.score:g}", r.meta.get("AI verdict", ""), concepts)
             if q and not any(q in str(v).lower() for v in vals):
                 continue
             self.tree.insert("", "end", iid=str(i), values=vals, tags=(r.classification,))

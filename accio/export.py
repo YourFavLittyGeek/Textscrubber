@@ -82,6 +82,10 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
                     "Concepts found", "Key evidence", "Negated mentions"]
     widths = [16] * len(first) + [24, 14, 8, 12, 40, 70, 40]
     cls_col = len(first) + 2
+    ai_keys = [k for k in ("AI verdict", "AI confidence", "AI evidence", "AI model")
+               if any(k in r.meta for r in results)]
+    cols += ["Change over time"] + ai_keys
+    widths += [22] + [12, 10, 60, 14][:len(ai_keys)]
     if include_text:
         cols.append("Report (highlighted)")
         widths.append(90)
@@ -94,8 +98,10 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         negated = " | ".join(dict.fromkeys(f"{h.concept}: {h.term}" for h in r.hits if h.negated))
         concepts = ", ".join(f"{k} ({v:+g})" for k, v in sorted(r.found.items(), key=lambda kv: -kv[1]))
         ids = [r.meta.get(k, "") for k in meta_keys] if meta_keys else [r.report_id]
+        changes = ", ".join(dict.fromkeys(f"{h.concept}: {h.change}" for h in r.hits if h.change and not h.negated))
         row = ids + [r.source, r.classification, r.score,
-               "Yes" if r.requirement_met else "No", concepts, evidence[:MAX_CELL], negated[:MAX_CELL]]
+               "Yes" if r.requirement_met else "No", concepts, evidence[:MAX_CELL], negated[:MAX_CELL],
+               changes] + [r.meta.get(k, "") for k in ai_keys]
         ws.append(row)
         _safe_row(ws)
         rown = ws.max_row
@@ -108,12 +114,12 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
 
     # ---------------- Evidence ----------------
     ev = wb.create_sheet("Evidence")
-    _header(ev, ["MRN / Report ID", "Accession", "Concept", "Matched text", "Status", "Section", "Points",
-                 "Sentence"], [16, 16, 22, 24, 18, 12, 8, 100])
+    _header(ev, ["MRN / Report ID", "Accession", "Concept", "Matched text", "Status", "Change", "Section", "Points",
+                 "Sentence"], [16, 16, 22, 24, 18, 11, 12, 8, 100])
     for r in results:
         for h in r.hits:
             ev.append([r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), h.concept, h.term, h.status,
-                       h.section, h.contribution, h.sentence[:MAX_CELL]])
+                       h.change, h.section, h.contribution, h.sentence[:MAX_CELL]])
             _safe_row(ev)
     ev.auto_filter.ref = ev.dimensions
 
@@ -233,6 +239,16 @@ def export_validation(val, profile, path):
     _header(cv, list(val["curve"][0].keys()) if val["curve"] else ["Score ≥"], [10, 13, 13, 10, 7, 7, 7, 7])
     for d in val["curve"]:
         cv.append([round(v, 4) if isinstance(v, float) else v for v in d.values()])
+
+    if val.get("inter_rater"):
+        ir = wb.create_sheet("Inter-rater")
+        _header(ir, ["Comparison", "Cohen's κ"], [44, 14])
+        for k, v in val["inter_rater"].items():
+            if k in ("n", "disagreements"):
+                continue
+            ir.append([k, round(v, 3) if v == v else "—"])
+        ir.append(["Reports labelled by both reviewers", val["inter_rater"]["n"]])
+        ir.append(["Reviewer disagreements (IDs)", ", ".join(val["inter_rater"]["disagreements"])[:MAX_CELL]])
 
     er = wb.create_sheet("Disagreements")
     _header(er, ["MRN", "Accession", "Reference", "Accio", "Score", "Concepts found", "Key evidence", "Report"],

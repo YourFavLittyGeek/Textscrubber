@@ -22,6 +22,16 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
+## What's new in v1.3
+- **AI second reader (optional, offline)** — a local model via [Ollama](https://ollama.com) reads the *Possible* reports and adds AI verdict / confidence / evidence columns. Only `localhost` is allowed, and a "yes" is kept only if the model quotes text that is really in the report.
+- **Projects & autosave** — *Save project / Open project* (`.accio` files); the last session is restored automatically when Accio starts.
+- **Learned weights** — on the Validate page, fit concept weights from the expert labels (logistic regression) and save them as a new “(learned)” profile.
+- **Inter-rater agreement** — load a second reviewer's labels to get κ between reviewers and against Accio (new sheet in the validation report).
+- **Typo tolerance** — misspellings such as “microhemmorhages” are matched and flagged *typo-matched* (switch in the profile editor).
+- **Change over time** — new / increased / decreased / stable / resolved is recorded per finding and exported.
+- **One-file Windows installer** — `installer.iss` (Inno Setup) and a GitHub Actions workflow that tests, builds `Accio.exe` and `Accio-Setup-1.3.0.exe`.
+- MRN stays in every export, as before.
+
 ## What's new in v1.2
 - **Validate page**: blinded review sample → expert labels → sensitivity, specificity, PPV, NPV (Wilson 95 % CI), Cohen's κ, confusion matrix, score cut-off table and a list of disagreements
 - **Patients sheet**: one row per MRN with the highest classification and the first Likely date and accession

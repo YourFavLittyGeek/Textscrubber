@@ -88,5 +88,42 @@ class Classification(unittest.TestCase):
         self.assertEqual(analyze("", PROFILE).classification, "Unlikely")
 
 
+class V13(unittest.TestCase):
+    def test_fuzzy_typo(self):
+        hits = analyze("IMPRESSION: Lobar microhemmorhages.", PROFILE).hits
+        self.assertTrue(any(h.fuzzy for h in hits))
+
+    def test_fuzzy_no_false_positive(self):
+        self.assertEqual(analyze("Seen by the microbiologist.", PROFILE).hits, [])
+
+    def test_temporal_change(self):
+        hits = analyze("FINDINGS: Increased vasogenic edema.", PROFILE).hits
+        self.assertTrue(any(h.change == "increased" for h in hits))
+
+    def test_project_roundtrip(self):
+        import tempfile, os
+        from accio.project import save_project, load_project
+        r = [analyze("Lobar microhemorrhages and vasogenic edema.", PROFILE, "x")]
+        p = os.path.join(tempfile.mkdtemp(), "t.accio")
+        save_project(p, r, PROFILE)
+        back = load_project(p)["results"][0]
+        self.assertEqual((back.score, len(back.hits)), (r[0].score, len(r[0].hits)))
+
+    def test_learn_weights(self):
+        from accio.research import learn_weights
+        pos = "IMPRESSION: Vasogenic edema with lobar microhemorrhages."
+        neg = "IMPRESSION: Lobar microhemorrhages only."
+        res = [analyze(pos if i % 2 else neg, PROFILE, f"R{i}") for i in range(20)]
+        labels = {f"R{i}": bool(i % 2) for i in range(20)}
+        d, summary = learn_weights(res, labels, "MRN", PROFILE)
+        self.assertEqual(summary["n"], 20)
+        self.assertTrue(d["name"].endswith("(learned)"))
+
+    def test_ai_localhost_only(self):
+        from accio import ai
+        with self.assertRaises(ValueError):
+            ai.status("http://example.com:11434")
+
+
 if __name__ == "__main__":
     unittest.main()

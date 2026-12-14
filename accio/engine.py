@@ -62,6 +62,16 @@ SECTION_KIND = {
     "summary": "impression", "diagnosis": "impression", "recommendation": "impression",
 }
 
+# Temporal change cues (annotation only — they do not change the score)
+CHANGE_CUES = [
+    ("resolved", r"resolv\w*|resolution|no longer (?:seen|visible|present)|disappear\w*"),
+    ("new", r"new|newly|interval (?:development|appearance)|developed|emerging|de novo"),
+    ("increased", r"increas\w*|enlarg\w*|progress\w*|worse\w*|more (?:numerous|extensive|prominent)|expan\w*"),
+    ("decreased", r"decreas\w*|improv\w*|smaller|regress\w*|less (?:extensive|prominent|conspicuous)|reduc\w*"),
+    ("stable", r"stable|unchanged|no (?:significant |interval )?change|similar|persistent|persists"),
+]
+CHANGE_RE = [(k, re.compile(r"(?<![\w])(?:" + v + r")(?![\w])", re.I)) for k, v in CHANGE_CUES]
+
 # Weight multipliers
 F_NEGATED = 0.0
 F_UNCERTAIN = 0.5
@@ -117,6 +127,29 @@ def term_to_regex(term: str) -> re.Pattern:
     return re.compile(r"(?<![\w])" + "".join(parts) + r"(?![\w])", flags)
 
 
+def edit_distance(a: str, b: str, limit: int = 2) -> int:
+    """Damerau–Levenshtein (optimal string alignment) with early exit above `limit`."""
+    if a == b:
+        return 0
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    prev2, prev = None, list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cost = a[i - 1] != b[j - 1]
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        if min(cur) > limit:
+            return limit + 1
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
+WORD_RE = re.compile(r"[A-Za-z][A-Za-z\-]{5,}")
+
+
 @dataclass
 class Profile:
     name: str
@@ -124,10 +157,13 @@ class Profile:
     likely_threshold: float = 5
     possible_threshold: float = 2
     impression_bonus: float = 1.5
+    fuzzy: bool = True
     concepts: list[Concept] = field(default_factory=list)
     # list of groups; requirement is met when ALL concepts of ANY group are present
     required_groups: list[list[str]] = field(default_factory=list)
     any_re: re.Pattern | None = field(default=None, repr=False, compare=False)
+    fuzzy_vocab: list = field(default_factory=list, repr=False, compare=False)
+    fuzzy_cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: str | Path) -> "Profile":
@@ -142,6 +178,7 @@ class Profile:
             likely_threshold=float(d.get("likely_threshold", 5)),
             possible_threshold=float(d.get("possible_threshold", 2)),
             impression_bonus=float(d.get("impression_bonus", 1.5)),
+            fuzzy=bool(d.get("fuzzy", True)),
             concepts=[Concept(c["name"], float(c.get("weight", 1)), list(c.get("terms", [])))
                       for c in d.get("concepts", [])],
             required_groups=[list(g) for g in d.get("required_groups", [])],
@@ -151,13 +188,42 @@ class Profile:
         pats = [pt for c in p.concepts for pt in c.patterns]
         # one combined case-insensitive search used only as a quick "anything here?" pre-filter
         p.any_re = re.compile("|".join(f"(?:{pt.pattern})" for pt in pats), re.IGNORECASE) if pats else None
+        # typo-tolerance vocabulary: single, non-acronym words of 7+ letters
+        p.fuzzy_vocab = []
+        for c in p.concepts:
+            for t in c.terms:
+                t = t.strip()
+                if " " in t or len(t.rstrip("*")) < 7 or sum(ch.isupper() for ch in t) >= 2:
+                    continue
+                p.fuzzy_vocab.append((c.name, t.rstrip("*").lower(), t.endswith("*")))
+        p.fuzzy_cache = {}
         return p
+
+    def fuzzy_lookup(self, word: str):
+        """Return concept name if `word` is a 1–2 letter misspelling of a profile term."""
+        w = word.lower()
+        if w in self.fuzzy_cache:
+            return self.fuzzy_cache[w]
+        found = None
+        for concept, stem, prefix in self.fuzzy_vocab:
+            cand = w[:len(stem) + 1] if prefix else w
+            if abs(len(cand) - len(stem)) > 2:
+                continue
+            limit = 2 if len(stem) >= 11 else 1
+            d = edit_distance(cand, stem, limit)
+            if prefix and d > limit:
+                d = edit_distance(w[:len(stem)], stem, limit)
+            if 0 < d <= limit:
+                found = concept
+                break
+        self.fuzzy_cache[w] = found
+        return found
 
     def to_dict(self) -> dict:
         return {
             "name": self.name, "description": self.description,
             "likely_threshold": self.likely_threshold, "possible_threshold": self.possible_threshold,
-            "impression_bonus": self.impression_bonus,
+            "impression_bonus": self.impression_bonus, "fuzzy": self.fuzzy,
             "concepts": [{"name": c.name, "weight": c.weight, "terms": c.terms} for c in self.concepts],
             "required_groups": self.required_groups,
         }
@@ -183,6 +249,8 @@ class Hit:
     contribution: float = 0.0
     probable: bool = False
     other_person: bool = False
+    fuzzy: bool = False          # matched despite a spelling mistake
+    change: str = ""             # new / increased / decreased / stable / resolved
 
     @property
     def status(self) -> str:
@@ -191,7 +259,7 @@ class Hit:
         if self.other_person:
             return "family / other person"
         flags = [n for n, v in (("uncertain", self.uncertain), ("probable", self.probable),
-                                ("historical", self.historical)) if v]
+                                ("historical", self.historical), ("typo-matched", self.fuzzy)) if v]
         if self.section == "history":
             flags.append("clinical history")
         return ", ".join(flags) or "affirmed"
@@ -266,6 +334,15 @@ def _context(sentence: str, rel_start: int, rel_end: int):
     return negated, uncertain, probable, historical, other
 
 
+def _change(sentence: str, start: int, end: int) -> str:
+    """Temporal change of a finding from cues near it in the same sentence."""
+    window = sentence[max(0, start - 60): end + 60]
+    for kind, rx in CHANGE_RE:
+        if rx.search(window):
+            return kind
+    return ""
+
+
 def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", meta: dict | None = None) -> Result:
     text = text or ""
     sections = _sections(text)
@@ -277,33 +354,45 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
         return "findings"
 
     hits: list[Hit] = []
-    if profile.any_re is not None and not profile.any_re.search(text):
+    if profile.any_re is not None and not profile.any_re.search(text) and not (
+            profile.fuzzy and profile.fuzzy_vocab and any(profile.fuzzy_lookup(w.group()) for w in WORD_RE.finditer(text))):
         return Result(report_id, source, text, 0, "Unlikely", not profile.required_groups, {}, [], dict(meta or {}))
     for s_start, s_end in _sentences(text):
         sentence = text[s_start:s_end]
+        spans = []
         for concept in profile.concepts:
             for pat in concept.patterns:
                 for m in pat.finditer(sentence):
-                    neg, unc, prob, hist, other = _context(sentence, m.start(), m.end())
-                    sec = section_of(s_start + m.start())
-                    h = Hit(concept.name, m.group(), s_start + m.start(), s_start + m.end(),
-                            sentence.strip(), sec, neg, unc, hist, probable=prob, other_person=other)
-                    f = 1.0
-                    if neg or other:
-                        f = F_NEGATED
-                    else:
-                        if unc:
-                            f *= F_UNCERTAIN
-                        if prob:
-                            f *= F_PROBABLE
-                        if hist:
-                            f *= F_HISTORICAL
-                        if sec == "history":
-                            f *= F_HISTORY_SECTION
-                        if sec == "impression":
-                            f *= profile.impression_bonus
-                    h.contribution = round(concept.weight * f, 2)
-                    hits.append(h)
+                    spans.append((concept, m.start(), m.end(), m.group(), False))
+        if profile.fuzzy and profile.fuzzy_vocab:
+            for w in WORD_RE.finditer(sentence):
+                if any(a <= w.start() < b for _c, a, b, _t, _f in spans):
+                    continue
+                cname = profile.fuzzy_lookup(w.group())
+                if cname:
+                    concept = next(c for c in profile.concepts if c.name == cname)
+                    spans.append((concept, w.start(), w.end(), w.group(), True))
+        for concept, ms, me, mtext, is_fuzzy in spans:
+            neg, unc, prob, hist, other = _context(sentence, ms, me)
+            sec = section_of(s_start + ms)
+            h = Hit(concept.name, mtext, s_start + ms, s_start + me, sentence.strip(), sec, neg, unc, hist,
+                    probable=prob, other_person=other, fuzzy=is_fuzzy, change=_change(sentence, ms, me))
+            f = 1.0
+            if neg or other:
+                f = F_NEGATED
+            else:
+                if unc:
+                    f *= F_UNCERTAIN
+                if prob:
+                    f *= F_PROBABLE
+                if hist:
+                    f *= F_HISTORICAL
+                if sec == "history":
+                    f *= F_HISTORY_SECTION
+                if sec == "impression":
+                    f *= profile.impression_bonus
+            h.contribution = round(concept.weight * f, 2)
+            hits.append(h)
 
     # a hit inside a longer hit (e.g. "CAA" inside "CAA-related inflammation") is dropped
     hits.sort(key=lambda h: (h.start, -(h.end - h.start)))

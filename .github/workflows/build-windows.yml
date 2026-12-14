@@ -1,0 +1,38 @@
+name: Build Windows installer
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Build Accio.exe
+        run: pyinstaller --noconfirm --windowed --name Accio --icon assets\accio.ico --add-data "profiles;profiles" --add-data "assets;assets" --collect-all customtkinter --collect-submodules accio run_accio.py
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $env:ACCIO_VERSION = (python -c "import accio; print(accio.__version__)")
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+      # Optional code signing: add a CERT_PFX (base64) and CERT_PASSWORD secret, then uncomment.
+      # - name: Sign
+      #   shell: pwsh
+      #   run: |
+      #     [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String("${{ secrets.CERT_PFX }}"))
+      #     & signtool sign /f cert.pfx /p "${{ secrets.CERT_PASSWORD }}" /tr http://timestamp.digicert.com /td sha256 /fd sha256 dist\Accio-Setup-*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Accio-Windows
+          path: |
+            dist/Accio-Setup-*.exe
