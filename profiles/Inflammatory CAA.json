@@ -1,0 +1,39 @@
+{
+  "name": "Inflammatory CAA (CAA-ri)",
+  "description": "Brain MRI reports suggestive of cerebral amyloid angiopathy-related inflammation. Requirement: explicit diagnosis, OR blood products (microbleeds/siderosis) together with white-matter edema.",
+  "likely_threshold": 6,
+  "possible_threshold": 3,
+  "impression_bonus": 1.5,
+  "concepts": [
+    {"name": "Explicit CAA-ri diagnosis", "weight": 6, "terms": [
+      "CAA-related inflammation", "CAA related inflammation", "CAA-ri", "CAARI",
+      "inflammatory amyloid angiopathy", "inflammatory cerebral amyloid angiopathy",
+      "inflammatory CAA", "amyloid beta related angiitis", "amyloid-beta related angiitis",
+      "ABRA", "amyloid angiitis", "cerebral amyloid angiitis"]},
+    {"name": "Cerebral amyloid angiopathy", "weight": 2, "terms": [
+      "cerebral amyloid angiopathy", "amyloid angiopathy", "CAA"]},
+    {"name": "Microbleeds", "weight": 2, "terms": [
+      "microhemorrhage*", "microhaemorrhage*", "micro-hemorrhage*", "microbleed*", "micro-bleed*",
+      "susceptibility foci", "foci of susceptibility", "blooming foci", "hemosiderin deposit*",
+      "lobar hemorrhage*", "cortical microbleed*", "punctate foci of signal loss"]},
+    {"name": "Superficial siderosis", "weight": 2, "terms": [
+      "superficial siderosis", "cortical superficial siderosis", "cSS", "siderosis"]},
+    {"name": "White matter edema", "weight": 2, "terms": [
+      "vasogenic edema", "vasogenic oedema", "asymmetric white matter hyperintensit*",
+      "confluent white matter hyperintensit*", "confluent T2 hyperintensit*",
+      "confluent FLAIR hyperintensit*", "white matter edema", "subcortical edema",
+      "patchy white matter hyperintensit*"]},
+    {"name": "Mass effect / swelling", "weight": 1, "terms": [
+      "mass effect", "sulcal effacement", "gyral swelling", "effacement of sulci"]},
+    {"name": "Leptomeningeal involvement", "weight": 1, "terms": [
+      "leptomeningeal enhancement", "sulcal FLAIR hyperintensit*", "leptomeningeal"]},
+    {"name": "Alternative diagnosis", "weight": -2, "terms": [
+      "glioma", "lymphoma", "metastas*", "abscess", "PRES", "posterior reversible encephalopathy",
+      "herpes encephalitis", "progressive multifocal leukoencephalopathy", "PML"]}
+  ],
+  "required_groups": [
+    ["Explicit CAA-ri diagnosis"],
+    ["Microbleeds", "White matter edema"],
+    ["Superficial siderosis", "White matter edema"]
+  ]
+}

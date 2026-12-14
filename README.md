@@ -1,1 +1,65 @@
-# Textscrubber
+# ✦ Accio
+
+*Summon the reports you're looking for.*
+
+Accio searches thousands of radiology reports (or any free text) for the findings of a diagnosis and tells you, for each report, whether that diagnosis is **Likely**, **Possible** or **Unlikely**. It saves the results to a color-coded Excel file. It works for any diagnosis: you describe each one in a **search profile**.
+
+## Install on Windows 11
+
+1. Install **Python 3.10 or newer** from <https://www.python.org/downloads/>. During setup, tick **"Add python.exe to PATH"**.
+2. Download this project and unzip it (GitHub: *Code → Download ZIP*).
+3. Double-click **`Accio_Setup.bat`**. Do this once; it installs what Accio needs.
+4. Double-click **`Accio.bat`** whenever you want to use Accio.
+
+To share Accio with colleagues who don't have Python, run **`Build_Accio_exe.bat`**. It creates `dist\Accio\Accio.exe`; copy the whole `dist\Accio` folder to their PC.
+
+## Using it
+
+**Batch search → Excel tab**
+1. Pick a **search profile**, for example *Inflammatory CAA (CAA-ri)*.
+2. Choose your reports in one of two ways:
+   - a folder of `.txt`, `.docx`, `.pdf` or `.rtf` files (one report per file), or
+   - an Excel or CSV file with one report per row; then pick the text column and the ID column.
+3. Choose where to save the Excel output, then press **Accio! Run search**.
+4. Double-click any result to read the report with the findings highlighted.
+
+**Try one report tab:** paste a single report to see how it's scored. Use this to fine-tune keywords before running on thousands of reports.
+
+## Search profiles
+
+Press **New**, **Edit** or **Duplicate**. Profiles are saved in `Documents\Accio\profiles` as `.json` files, so you can email them to colleagues.
+
+| Setting | Meaning |
+|---|---|
+| **Concept** | One finding, with all its wordings, e.g. *Microbleeds* = `microbleed*`, `microhemorrhage*`, `susceptibility foci` |
+| **Weight** | Points the concept adds. A negative weight counts against the diagnosis (mimics, alternative diagnoses) |
+| `*` | Any ending: `hyperintensit*` matches *hyperintensity* and *hyperintensities* |
+| SHORT CAPITALS | `CAA` or `PRES` match only when written in capitals, so they don't hit ordinary words |
+| **Thresholds** | Score needed for *Likely* and for *Possible* |
+| **Required combinations** | For *Likely*, at least one line must be fully present, e.g. `Microbleeds + White matter edema` |
+| **Impression bonus** | Findings stated in the IMPRESSION/CONCLUSION section count more |
+
+### How Accio reads context (not just keyword counting)
+- **Negated** findings ("*no* microbleeds", "edema *has resolved*") score **0 points**.
+- **Uncertain** findings ("*possible*", "*cannot be excluded*", "?") score **half points**.
+- Findings in **clinical history / indication** ("*Rule out* CAA") score half points. That text is the referring doctor's question, not a finding.
+- A concept counts **once** per report: its strongest mention.
+- Required combinations accept only **confident** mentions, so a report that only says "possible CAA-ri" is classified *Possible*, not *Likely*.
+
+## Excel output
+- **Summary**: counts and % per class, how often each concept was found, and a chart.
+- **Results**: one row per report with its class (color-coded), score, the concepts found, the key sentences, negated mentions, and the full report with findings in red (uncertain ones orange, negated ones struck through).
+- **Evidence**: one row per keyword hit, for auditing.
+- **Profile used**: the exact profile used for the run, for reproducibility (methods sections).
+
+## Command line (optional)
+```
+python -m accio "C:\reports" -p "profiles\Inflammatory CAA.json" -o results.xlsx
+python -m accio reports.xlsx --text-col "Report" --id-col "MRN" -p profile.json -o results.xlsx
+```
+
+## Privacy
+Everything runs locally on your PC. No report text is sent anywhere.
+
+## Validating a profile (recommended before research use)
+Have an expert label a random sample of about 200 reports. Compare Accio's classification with those labels to get sensitivity and specificity. Then adjust the weights and thresholds in the profile.
