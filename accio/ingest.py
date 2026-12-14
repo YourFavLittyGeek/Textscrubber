@@ -1,11 +1,75 @@
 """Read reports from folders of documents or from spreadsheets."""
 from __future__ import annotations
 
+import codecs
 import csv
+import io
+import re
 from pathlib import Path
 
 DOC_EXT = {".txt", ".text", ".rtf", ".docx", ".pdf"}
 TABLE_EXT = {".xlsx", ".xlsm", ".csv"}
+
+
+def decode_bytes(raw: bytes) -> str:
+    """Decode text bytes without silent mojibake: honour UTF-8/16/32 byte-order marks first (Windows
+    "Unicode text" exports are UTF-16), then strict UTF-8, then Windows-1252."""
+    for bom, enc in ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+                     (codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"),
+                     (codecs.BOM_UTF16_BE, "utf-16")):
+        if raw.startswith(bom):
+            return raw.decode(enc, "replace")
+    if raw[:200].count(b"\x00") > 20:            # UTF-16 without BOM
+        return raw.decode("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be", "replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")
+
+
+def read_rtf(raw: str) -> str:
+    """Minimal RTF → text: keeps body text and accents (\\'e9, \\uN), drops formatting groups
+    (font/colour tables, pictures …). The previous version deleted the whole document."""
+    skip_dest = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "header", "footer", "listtable",
+                 "listoverridetable", "rsidtbl", "generator", "themedata", "colorschememapping",
+                 "datastore", "latentstyles", "xmlnstbl", "mmathPr"}
+    out, stack, skip, uc_skip = [], [], False, 0
+    i, n = 0, len(raw)
+    tok = re.compile(r"\\([a-zA-Z]+)(-?\d+)? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|([^\\{}]+)", re.S)
+    for m in tok.finditer(raw):
+        word, num, hexc, sym, brace, plain = m.groups()
+        if brace == "{":
+            stack.append(skip)
+        elif brace == "}":
+            skip = stack.pop() if stack else False
+        elif skip:
+            continue
+        elif word:
+            if word in skip_dest:
+                skip = True
+            elif word in ("par", "line", "row"):
+                out.append("\n")
+            elif word in ("tab", "cell"):
+                out.append("\t")
+            elif word == "u" and num:
+                out.append(chr(int(num) % 65536))
+                uc_skip = 1
+        elif hexc:
+            if uc_skip:
+                uc_skip -= 1
+            else:
+                out.append(bytes([int(hexc, 16)]).decode("cp1252", "replace"))
+        elif sym == "*":
+            skip = True
+        elif sym in ("\\", "{", "}"):
+            out.append(sym)
+        elif sym == "~":
+            out.append("\u00a0")
+        elif plain:
+            if uc_skip:
+                plain, uc_skip = plain[1:], 0
+            out.append(plain.replace("\r", "").replace("\n", ""))
+    return "".join(out)
 
 
 def read_docx(path: Path) -> str:
@@ -28,17 +92,9 @@ def read_text_file(path: Path) -> str:
     if ext == ".pdf":
         from pypdf import PdfReader
         return "\n".join((pg.extract_text() or "") for pg in PdfReader(str(path)).pages)
-    raw = path.read_bytes()
-    for enc in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            txt = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if ext == ".rtf":
-        import re
-        txt = re.sub(r"\\par[d]?", "\n", txt)
-        txt = re.sub(r"\{\\[^{}]*\}|\\[a-z]+-?\d* ?|[{}]", "", txt)
+    txt = decode_bytes(path.read_bytes())
+    if ext == ".rtf" and txt.lstrip().startswith("{\\rtf"):
+        txt = read_rtf(txt)
     return txt
 
 
@@ -54,9 +110,23 @@ def read_folder(folder: str | Path, recursive: bool = True):
                 yield f.stem, str(f.relative_to(folder)), f"[ACCIO: could not read file: {e}]"
 
 
+def _header_names(row) -> list[str]:
+    """Column names, made unique: two columns both called "Report" used to map to the first one."""
+    names, seen = [], {}
+    for i, c in enumerate(row):
+        n = str(c).strip() if c is not None and str(c).strip() else f"Column {i+1}"
+        if n in seen:
+            seen[n] += 1
+            n = f"{n} ({seen[n]})"
+        else:
+            seen[n] = 1
+        names.append(n)
+    return names
+
+
 def table_columns(path: str | Path, sheet: str | None = None) -> list[str]:
     rows = _table_rows(Path(path), sheet, limit=1)
-    return [str(c) if c is not None else f"Column {i+1}" for i, c in enumerate(rows[0])] if rows else []
+    return _header_names(rows[0]) if rows else []
 
 
 def sheet_names(path: str | Path) -> list[str]:
@@ -72,18 +142,13 @@ def sheet_names(path: str | Path) -> list[str]:
 
 def _table_rows(path: Path, sheet=None, limit=None):
     if path.suffix.lower() == ".csv":
-        raw = path.read_bytes()
-        for enc in ("utf-8-sig", "cp1252", "latin-1"):
-            try:
-                txt = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                pass
+        txt = decode_bytes(path.read_bytes())
         try:
             dialect = csv.Sniffer().sniff(txt[:4096], delimiters=",;\t|")
         except csv.Error:
             dialect = csv.excel
-        rows = list(csv.reader(txt.splitlines(), dialect))
+        # read from a stream, not splitlines(): report cells contain line breaks inside quotes
+        rows = list(csv.reader(io.StringIO(txt, newline=""), dialect))
         return rows[:limit] if limit else rows
     from openpyxl import load_workbook
     wb = load_workbook(path, read_only=True, data_only=True)
@@ -113,7 +178,7 @@ def table_preview(path, sheet=None, n=8):
     rows = _table_rows(Path(path), sheet, limit=n + 1)
     if not rows:
         return [], []
-    header = [str(c) if c is not None else f"Column {i+1}" for i, c in enumerate(rows[0])]
+    header = _header_names(rows[0])
     data = [[_fmt(r[i]) if i < len(r) else "" for i in range(len(header))] for r in rows[1:]]
     return header, data
 
@@ -147,7 +212,7 @@ def read_table(path, text_col, id_col=None, sheet=None, accession_col=None, date
     rows = _table_rows(path, sheet)
     if not rows:
         return
-    header = [str(c) if c is not None else f"Column {i+1}" for i, c in enumerate(rows[0])]
+    header = _header_names(rows[0])
     idx = {name: (header.index(col) if col and col in header else None)
            for name, col in (("text", text_col), ("MRN", id_col), ("Accession", accession_col),
                              ("Report date", date_col))}

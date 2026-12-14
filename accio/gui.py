@@ -91,6 +91,18 @@ def app_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def session_dir() -> Path:
+    """Where the autosaved session (full report text + MRNs) lives. On Windows this is %LOCALAPPDATA%,
+    which OneDrive does not sync — Documents often IS synced to the cloud."""
+    base = os.environ.get("LOCALAPPDATA")
+    d = Path(base) / "Accio" if base else data_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        d = data_dir()
+    return d
+
+
 def data_dir() -> Path:
     d = Path.home() / "Documents" / "Accio"
     try:
@@ -569,9 +581,9 @@ class LabelsDialog(ctk.CTkToplevel):
         modal(self, master)
 
     def _load(self):
-        from .ingest import _table_rows
+        from .ingest import _header_names, _table_rows
         rows = _table_rows(Path(self.path), self.sheet.get() or None)
-        self.header = [str(c) if c is not None else f"Column {i+1}" for i, c in enumerate(rows[0])] if rows else []
+        self.header = _header_names(rows[0]) if rows else []
         self.rows = rows[1:]
         for m in (self.id_menu, self.lab_menu):
             m.configure(values=self.header or [""])
@@ -590,7 +602,7 @@ class LabelsDialog(ctk.CTkToplevel):
         if self.id_col.get() not in self.header or self.lab_col.get() not in self.header:
             return {}, 0
         ii, li = self.header.index(self.id_col.get()), self.header.index(self.lab_col.get())
-        labels, unknown = {}, 0
+        labels, unknown, conflict = {}, 0, set()
         for r in self.rows:
             k = _fmt(r[ii]) if ii < len(r) else ""
             v = parse_label(_fmt(r[li])) if li < len(r) and r[li] is not None else None
@@ -599,14 +611,21 @@ class LabelsDialog(ctk.CTkToplevel):
             if v is None:
                 unknown += 1
                 continue
+            if k in labels and labels[k] != v:
+                conflict.add(k)      # same patient labelled both ways: leave out, do not guess
             labels[k] = v
+        for k in conflict:
+            labels.pop(k, None)
+        self.conflicts = len(conflict)
         return labels, unknown
 
     def _count(self):
         labels, unknown = self._collect()
         pos = sum(labels.values())
         self.info.configure(text=f"{len(labels)} labelled reports · {pos} positive · {len(labels) - pos} negative"
-                                 + (f" · {unknown} not recognised (use 1/0 or yes/no)" if unknown else ""))
+                                 + (f" · {unknown} not recognised (use 1/0 or yes/no)" if unknown else "")
+                                 + (f" · {self.conflicts} IDs labelled both yes and no (left out)"
+                                    if getattr(self, "conflicts", 0) else ""))
 
     def _ok(self):
         labels, unknown = self._collect()
@@ -847,8 +866,15 @@ class AccioApp(ctk.CTk):
         self.load_profiles(Path(self.settings["profile"]) if self.settings.get("profile") else None)
         self._update_source_label()
         self.after(100, self._poll)
-        last = data_dir() / AUTOSAVE_NAME
-        if last.exists():
+        self._bind_shortcuts()
+        old = data_dir() / AUTOSAVE_NAME          # v1.3 kept it in Documents (possibly cloud-synced)
+        last = session_dir() / AUTOSAVE_NAME
+        if old.exists() and old != last:
+            try:
+                shutil.move(str(old), str(last))
+            except OSError:
+                pass
+        if last.exists() and self.settings.get("autosave", True):
             self.after(400, lambda: self.open_project(str(last), quiet=True))
 
     def _poll(self):
@@ -900,6 +926,11 @@ class AccioApp(ctk.CTk):
         ctk.CTkLabel(foot, text="Local · offline", font=F(12, "bold"), text_color=INK2, anchor="w").pack(fill="x", padx=8)
         ctk.CTkLabel(foot, text="Nothing leaves this PC.", font=F(12), text_color=MUTED,
                      anchor="w").pack(fill="x", padx=8)
+        self.autosave_sw = ctk.CTkSwitch(foot, text="Remember last session", font=F(12), text_color=INK2,
+                                         progress_color=ACCENT, command=self._autosave_toggled)
+        if self.settings.get("autosave", True):
+            self.autosave_sw.select()
+        self.autosave_sw.pack(fill="x", padx=8, pady=(8, 0))
         hline(foot, pady=(12, 8))
         ctk.CTkLabel(foot, text="Developed by", font=ctk.CTkFont(family=FONT, size=10, slant="italic"),
                      text_color=MUTED, anchor="w", height=14).pack(fill="x", padx=8)
@@ -1040,8 +1071,11 @@ class AccioApp(ctk.CTk):
         for c in cols:
             self.tree.heading(c, text=c, command=lambda c=c: self._sort(c))
         self.tree.bind("<Double-1>", self._open_report)
+        self.tree.bind("<Return>", self._open_report)
+        self.tree.bind("<Control-c>", self._copy_ids)
         hline(res)
-        self.status = ctk.CTkLabel(res, text="Double-click a row to read the report with highlighted evidence.",
+        self.status = ctk.CTkLabel(res, text="Double-click (or Enter) to read a report · Ctrl+C copies selected MRNs · "
+                                        "Ctrl+O open · Ctrl+R run · Ctrl+S save project · Ctrl+F search",
                                    font=F(12), text_color=MUTED, anchor="w")
         self.status.pack(fill="x", padx=18, pady=8)
         self._mode_changed(save=False)
@@ -1167,10 +1201,12 @@ class AccioApp(ctk.CTk):
             return
         sample = review_sample(self.results)
         try:
-            export_review(sample, p)
+            _p, key_path = export_review(sample, p)
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
         messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} reports saved.\n\n"
+                                      f"Accio's own answers were saved separately to\n“{Path(key_path).name}”"
+                                      " — keep that file away from the reviewer.\n\n"
                                       "Give it to the expert reviewer. When the label column is filled,\n"
                                       "come back here and press “Load labels…”.")
         open_path(p)
@@ -1498,13 +1534,43 @@ class AccioApp(ctk.CTk):
         self.ai_btn.configure(state="normal")
         self._autosave()
 
+    # ------------------------------------------------------------ keyboard
+    def _bind_shortcuts(self):
+        keys = {"<Control-o>": lambda: (self.show_page("Analyze"), self.browse_input()),
+                "<Control-r>": self.run_batch, "<F5>": self.run_batch,
+                "<Control-s>": self.save_project_as,
+                "<Control-f>": lambda: (self.show_page("Analyze"), self.search.focus_set())}
+        for i, (name, *_r) in enumerate(self.PAGES, 1):
+            keys[f"<Control-Key-{i}>"] = lambda n=name: self.show_page(n)
+        for k, fn in keys.items():
+            self.bind(k, lambda e, fn=fn: (fn(), "break")[1])
+
+    def _copy_ids(self, _e=None):
+        ids = [self.tree.set(k, "MRN") for k in self.tree.selection()]
+        if ids:
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(ids))
+            self.status.configure(text=f"Copied {len(ids)} MRN(s) to the clipboard.")
+        return "break"
+
     # ------------------------------------------------------------ projects
     def _project_extra(self):
         return {"last_output": self.last_output, "input": self.in_path.get(), "mapping": self.mapping}
 
+    def _autosave_toggled(self):
+        on = bool(self.autosave_sw.get())
+        save_settings(autosave=on)
+        if not on:                                   # off = also forget what was stored
+            try:
+                (session_dir() / AUTOSAVE_NAME).unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _autosave(self):
+        if not self.autosave_sw.get():
+            return
         try:
-            save_project(data_dir() / AUTOSAVE_NAME, self.results, self.current_profile(), self._project_extra())
+            save_project(session_dir() / AUTOSAVE_NAME, self.results, self.current_profile(), self._project_extra())
         except Exception:
             traceback.print_exc()
 
@@ -1538,6 +1604,10 @@ class AccioApp(ctk.CTk):
 
     # ------------------------------------------------------------ AI second reader
     def ai_review(self):
+        if getattr(self, "_ai_running", False):          # second click = stop after the current report
+            self._ai_stop = True
+            self.ai_btn.configure(text="Stopping…", state="disabled")
+            return
         prof = self.current_profile()
         host = self.settings.get("ai_host", ai.DEFAULT_HOST)
         try:
@@ -1560,13 +1630,16 @@ class AccioApp(ctk.CTk):
                                              "This can take several seconds per report. Accio's own classification "
                                              "is not changed; the AI verdict is added as extra columns."):
             return
-        self.ai_btn.configure(state="disabled", text="AI reading…")
+        self._ai_running, self._ai_stop = True, False
+        self.ai_btn.configure(text="Stop AI reader")
+        self.run_btn.configure(state="disabled")
 
         def work():
             def prog(i, total):
                 self._ui(lambda: self.status.configure(text=f"AI second reader: {i:,} of {total:,}…"))
             try:
-                ai.review_many(self.results, prof, model=model, host=host, progress=prog)
+                ai.review_many(self.results, prof, model=model, host=host, progress=prog,
+                               stop=lambda: self._ai_stop)
                 if self.last_output:
                     export(self.results, prof, self.last_output, include_text=getattr(self, "inc_text", True),
                            run_info=getattr(self, "run_info", None))
@@ -1576,8 +1649,13 @@ class AccioApp(ctk.CTk):
                 self._ui(self._failed, e)
         threading.Thread(target=work, daemon=True).start()
 
+    def _ai_reset(self):
+        self._ai_running = False
+        self.ai_btn.configure(state="normal" if self.results else "disabled", text="AI second reader…")
+        self.run_btn.configure(state="normal")
+
     def _ai_done(self):
-        self.ai_btn.configure(state="normal", text="AI second reader…")
+        self._ai_reset()
         self._fill_tree()
         self._autosave()
         self.status.configure(text="AI second reader finished — see the AI column"
@@ -1585,6 +1663,8 @@ class AccioApp(ctk.CTk):
 
     def _failed(self, e):
         self._reset_run()
+        if getattr(self, "_ai_running", False):     # the AI button used to stay disabled after an error
+            self._ai_reset()
         self.status.configure(text="Failed.")
         messagebox.showerror(APP_NAME, str(e))
 
@@ -1606,11 +1686,13 @@ class AccioApp(ctk.CTk):
             self.tree.insert("", "end", iid=str(i), values=vals, tags=(r.classification,))
 
     def _sort(self, c):
+        desc = getattr(self, "_sort_state", None) != (c, True)     # click again to reverse
+        self._sort_state = (c, desc)
         items = [(self.tree.set(k, c), k) for k in self.tree.get_children("")]
         try:
-            items.sort(key=lambda t: float(t[0]), reverse=True)
+            items.sort(key=lambda t: float(t[0] or "-inf"), reverse=desc)
         except ValueError:
-            items.sort()
+            items.sort(key=lambda t: t[0].lower(), reverse=desc)
         for idx, (_, k) in enumerate(items):
             self.tree.move(k, "", idx)
 

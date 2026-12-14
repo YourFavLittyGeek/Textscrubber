@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,7 +47,8 @@ PSEUDO_NEG = [r"no (?:significant |interval |appreciable )?change", r"not only",
 EXPERIENCER = [r"family history", r"(?:his|her|the patient'?s)? ?(?:father|mother|brother|sister|sibling|son|daughter|"
                r"parent|grandfather|grandmother|uncle|aunt|cousin)s?"]
 # words that break a negation scope ("no bleed but edema is present")
-SCOPE_BREAK = r"\b(?:but|however|although|though|except|whereas|yet|aside from|apart from)\b|[;:]"
+SCOPE_BREAK = (r"\b(?:but|however|although|though|except|whereas|yet|aside from|apart from|which|"
+               r"(?:and |while )?there (?:is|are|was|were)(?! no\b)(?! not\b))\b|[;:]")
 
 SECTION_RE = re.compile(
     r"^[ \t]*(?P<name>clinical (?:history|indication|information|details)|history|indications?|"
@@ -86,7 +88,9 @@ def _cue_regex(cues):
 
 NEG_PRE_RE = _cue_regex(NEG_PRE)
 NEG_POST_RE = re.compile(r"^\W{0,3}(?:\w+\W+){0,3}?(?:" + "|".join(NEG_POST) + r")", re.IGNORECASE)
-UNCERTAIN_RE = re.compile(r"(?:(?<![\w])(?:" + "|".join(UNCERTAIN[:-1]) + r")(?![\w]))|\?", re.IGNORECASE)
+# "?" is a cue ("?CAA-ri", "edema?") but not inside a URL or code ("a?b=1")
+UNCERTAIN_RE = re.compile(r"(?:(?<![\w])(?:" + "|".join(UNCERTAIN[:-1]) + r")(?![\w]))|(?<!\w)\?|\?(?!\w)",
+                          re.IGNORECASE)
 PROBABLE_RE = _cue_regex(PROBABLE)
 PSEUDO_RE = _cue_regex(PSEUDO_NEG)
 EXPERIENCER_RE = _cue_regex(EXPERIENCER)
@@ -103,9 +107,14 @@ class Concept:
     weight: float
     terms: list[str]
     patterns: list[re.Pattern] = field(default_factory=list, repr=False)
+    combined: re.Pattern | None = field(default=None, repr=False)
 
     def compile(self):
         self.patterns = [term_to_regex(t) for t in self.terms if t.strip()]
+        # all synonyms in one regex (longest first), each keeping its own case rule: one scan per concept
+        alts = sorted(self.patterns, key=lambda p: -len(p.pattern))
+        self.combined = re.compile("|".join(
+            f"(?{'i' if p.flags & re.IGNORECASE else '-i'}:{p.pattern})" for p in alts)) if alts else None
 
 
 def term_to_regex(term: str) -> re.Pattern:
@@ -278,6 +287,35 @@ class Result:
     meta: dict = field(default_factory=dict)   # MRN, Accession, Report date ...
 
 
+# --------------------------------------------------------------------------- #
+# Matching view: the report is never altered. Matching runs on a "view" in which
+# look-alike characters are made plain (same length) and invisible characters are
+# removed; every match position is mapped back to the original text.
+# --------------------------------------------------------------------------- #
+_SAME_LEN = str.maketrans({
+    "\r": "\n", "\u00a0": " ", "\u2007": " ", "\u202f": " ", "\u2009": " ", "\u200a": " ", "\u3000": " ",
+    "\u2002": " ", "\u2003": " ", "\u2028": "\n", "\u2029": "\n", "\u0085": "\n", "\t": " ",
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2212": "-", "\ufe63": "-", "\uff0d": "-",
+    "\u2018": "'", "\u2019": "'", "\u02bc": "'", "\uff1a": ":", "\uff1f": "?", "\uff0c": ",",
+})
+_INVISIBLE_RE = re.compile("[\u00ad\u200b\u200c\u200d\u2060\ufeff\u180e\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def matching_view(text: str):
+    """Return (view, index) where view[i] corresponds to text[index[i]]; index is None if no
+    character was removed (the common, fast case)."""
+    view = text.translate(_SAME_LEN)
+    if not _INVISIBLE_RE.search(view):
+        return view, None
+    index, keep = [], []
+    for i, ch in enumerate(view):
+        if not _INVISIBLE_RE.match(ch):
+            keep.append(ch)
+            index.append(i)
+    index.append(len(text))
+    return "".join(keep), index
+
+
 def _sections(text: str):
     """Return list of (start, end, kind)."""
     marks = []
@@ -296,7 +334,7 @@ def _sections(text: str):
     return out
 
 
-SENT_RE = re.compile(r"[^.\n!]+(?:[.!](?!\d)|\n|$)")
+SENT_RE = re.compile(r"(?:[^.\n!?]|\.(?=\d)|(?<!\w)\?|\?(?!\s|$))+(?:[.!](?!\d)|(?<=\w)\?|\n|$)")
 
 
 def _sentences(text: str):
@@ -344,38 +382,55 @@ def _change(sentence: str, start: int, end: int) -> str:
 
 
 def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", meta: dict | None = None) -> Result:
-    text = text or ""
+    original = text or ""
+    text, index = matching_view(original)
     sections = _sections(text)
+    sec_starts = [s for s, _e, _k in sections]
 
     def section_of(pos):
-        for s, e, k in sections:
-            if s <= pos < e:
-                return k
-        return "findings"
+        return sections[max(0, bisect_right(sec_starts, pos) - 1)][2] if sections else "findings"
+
+    def orig(pos):
+        return index[pos] if index is not None else pos
 
     hits: list[Hit] = []
-    if profile.any_re is not None and not profile.any_re.search(text) and not (
-            profile.fuzzy and profile.fuzzy_vocab and any(profile.fuzzy_lookup(w.group()) for w in WORD_RE.finditer(text))):
-        return Result(report_id, source, text, 0, "Unlikely", not profile.required_groups, {}, [], dict(meta or {}))
-    for s_start, s_end in _sentences(text):
+    # scan the whole report once per concept, then hand each match to its sentence
+    raw = [(c, m.start(), m.end()) for c in profile.concepts if c.combined is not None
+           for m in c.combined.finditer(text)]
+    fuzzy_on = profile.fuzzy and profile.fuzzy_vocab
+    if not raw and not (fuzzy_on and any(profile.fuzzy_lookup(w.group()) for w in WORD_RE.finditer(text))):
+        return Result(report_id, source, original, 0, "Unlikely", not profile.required_groups, {}, [],
+                      dict(meta or {}))
+    sents = list(_sentences(text))
+    s_starts = [a for a, _b in sents]
+    by_sent: dict[int, list] = {}
+    for c, a, e in raw:
+        k = bisect_right(s_starts, a) - 1
+        if k >= 0 and e <= sents[k][1]:                 # never across a sentence boundary
+            by_sent.setdefault(k, []).append((c, a - sents[k][0], e - sents[k][0], False))
+    if fuzzy_on:
+        concept_by_name = {c.name: c for c in profile.concepts}
+        for w in WORD_RE.finditer(text):
+            k = bisect_right(s_starts, w.start()) - 1
+            if k < 0 or w.end() > sents[k][1]:
+                continue
+            rel = w.start() - sents[k][0]
+            if any(a <= rel < e for _c, a, e, _f in by_sent.get(k, ())):
+                continue
+            cname = profile.fuzzy_lookup(w.group())
+            if cname:
+                by_sent.setdefault(k, []).append((concept_by_name[cname], rel, rel + len(w.group()), True))
+    for k in sorted(by_sent):
+        s_start, s_end = sents[k]
         sentence = text[s_start:s_end]
-        spans = []
-        for concept in profile.concepts:
-            for pat in concept.patterns:
-                for m in pat.finditer(sentence):
-                    spans.append((concept, m.start(), m.end(), m.group(), False))
-        if profile.fuzzy and profile.fuzzy_vocab:
-            for w in WORD_RE.finditer(sentence):
-                if any(a <= w.start() < b for _c, a, b, _t, _f in spans):
-                    continue
-                cname = profile.fuzzy_lookup(w.group())
-                if cname:
-                    concept = next(c for c in profile.concepts if c.name == cname)
-                    spans.append((concept, w.start(), w.end(), w.group(), True))
+        spans = [(c, a, e, sentence[a:e], f) for c, a, e, f in by_sent[k]]
         for concept, ms, me, mtext, is_fuzzy in spans:
             neg, unc, prob, hist, other = _context(sentence, ms, me)
             sec = section_of(s_start + ms)
-            h = Hit(concept.name, mtext, s_start + ms, s_start + me, sentence.strip(), sec, neg, unc, hist,
+            o_s, o_e = orig(s_start + ms), orig(s_start + me - 1) + 1
+            h = Hit(concept.name, original[o_s:o_e], o_s, o_e,
+                    original[orig(s_start):orig(s_end - 1) + 1].strip() if index else sentence.strip(), sec,
+                    neg, unc, hist,
                     probable=prob, other_person=other, fuzzy=is_fuzzy, change=_change(sentence, ms, me))
             f = 1.0
             if neg or other:
@@ -396,11 +451,14 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
 
     # a hit inside a longer hit (e.g. "CAA" inside "CAA-related inflammation") is dropped
     hits.sort(key=lambda h: (h.start, -(h.end - h.start)))
-    dedup = []
+    # sorted by start, longest first: a hit is nested iff it ends within the furthest end seen so far
+    # (O(n log n); the earlier pairwise check took 9 s on a 1 MB report)
+    dedup, reach = [], -1
     for h in hits:
-        if any(k.start <= h.start and h.end <= k.end for k in dedup):
+        if h.end <= reach:
             continue
         dedup.append(h)
+        reach = max(reach, h.end)
     hits = dedup
 
     # each concept counts once: its strongest mention
@@ -425,7 +483,7 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
         cls = "Possible"
     else:
         cls = "Unlikely"
-    return Result(report_id, source, text, score, cls, req, found, hits, dict(meta or {}))
+    return Result(report_id, source, original, score, cls, req, found, hits, dict(meta or {}))
 
 
 def analyze_many(reports, profile: Profile, progress=None):

@@ -40,6 +40,22 @@ def sha256_profile(profile) -> str:
 # --------------------------------------------------------------------------- #
 # Patient-level roll-up
 # --------------------------------------------------------------------------- #
+def date_key(v: str) -> str:
+    """Sortable ISO form of a report date. Text dates such as 04/03/2026 used to sort as text, so
+    "First Likely date" could pick the wrong report. Day/month order: dd/mm unless that is impossible."""
+    import re
+    s = str(v or "").strip()
+    m = re.match(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", s)
+    if m:
+        return f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}{s[m.end():]}"
+    m = re.match(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", s)
+    if m:
+        a, b = int(m[1]), int(m[2])
+        d, mo = (b, a) if b > 12 else (a, b)
+        return f"{m[3]}-{mo:02d}-{d:02d}{s[m.end():]}"
+    return s
+
+
 def patient_rollup(results):
     """One row per patient (MRN): highest class across all their reports."""
     by = defaultdict(list)
@@ -48,7 +64,7 @@ def patient_rollup(results):
     rows = []
     for mrn, rs in by.items():
         best = max(rs, key=lambda r: (RANK[r.classification], r.score))
-        dated = sorted(rs, key=lambda r: r.meta.get("Report date", ""))
+        dated = sorted(rs, key=lambda r: date_key(r.meta.get("Report date", "")))
         first_pos = next((r for r in dated if r.classification == "Likely"), None)
         first_any = next((r for r in dated if r.classification != "Unlikely"), None)
         rows.append({
@@ -109,13 +125,33 @@ def metrics(pairs):
     return out
 
 
+def norm_id(v) -> str:
+    """Identifiers compared as text, ignoring spaces and the leading zeros Excel drops from numbers
+    (label file "1234" must match report MRN "001234")."""
+    s = str(v or "").strip()
+    return s.lstrip("0") or s if s.isdigit() else s.upper()
+
+
 def match_labels(results, labels, key):
-    """labels: {key_value: bool}. key: 'MRN' or 'Accession'. Returns list of (result, truth)."""
+    """labels: {key_value: bool}. key: 'MRN' or 'Accession'. Returns list of (result, truth).
+
+    With key 'MRN' a label describes the PATIENT, so each patient is counted once, using their
+    highest-ranked report. (Earlier versions gave every report of the patient the patient's label: a
+    CAA-ri patient with four earlier normal scans counted as four false negatives.)"""
+    lab = {norm_id(k): v for k, v in labels.items()}
+    if key == "MRN":
+        best = {}
+        for r in results:
+            k = norm_id(r.meta.get("MRN") or r.report_id)
+            if k in lab and (k not in best or (RANK[r.classification], r.score) >
+                             (RANK[best[k].classification], best[k].score)):
+                best[k] = r
+        return [(r, lab[k]) for k, r in best.items()]
     out = []
     for r in results:
-        k = (r.meta.get(key) or (r.report_id if key == "MRN" else "")).strip()
-        if k in labels:
-            out.append((r, labels[k]))
+        k = norm_id(r.meta.get(key))
+        if k and k in lab:
+            out.append((r, lab[k]))
     return out
 
 
@@ -168,11 +204,12 @@ def kappa(a, b):
 
 def inter_rater(results, labels1, labels2, key):
     """Reviewer 1 vs reviewer 2, and Accio vs each, on the reports both reviewers labelled."""
+    labels1 = {norm_id(k): v for k, v in labels1.items()}
+    labels2 = {norm_id(k): v for k, v in labels2.items()}
     common = [k for k in labels1 if k in labels2]
-    by_key = {}
-    for r in results:
-        k = (r.meta.get(key) or (r.report_id if key == "MRN" else "")).strip()
-        by_key.setdefault(k, r)
+    # same rule as validate(): one row per patient (best report) or per accession
+    by_key = {norm_id(r.meta.get(key) if key != "MRN" else (r.meta.get("MRN") or r.report_id)): r
+              for r, _t in match_labels(results, {k: True for k in common}, key)}
     common_r = [k for k in common if k in by_key]
     r1 = [labels1[k] for k in common_r]
     r2 = [labels2[k] for k in common_r]

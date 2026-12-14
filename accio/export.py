@@ -9,6 +9,7 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 try:  # rich text highlighting (openpyxl >= 3.1)
     from openpyxl.cell.rich_text import CellRichText, TextBlock
@@ -31,15 +32,33 @@ HEAD_FONT = Font(bold=True, color="FFFFFF")
 MAX_CELL = 32000  # Excel cell limit is 32767
 
 
-def _safe_row(ws):
-    """Text that starts with = must never become an Excel formula (report text is data)."""
-    for c in ws[ws.max_row]:
-        if c.data_type == "f":
-            c.data_type = "s"
+TRUNC_NOTE = " … [Accio: truncated — longer than Excel's 32,767-character cell limit]"
+
+
+def _clean(v):
+    """Excel/XML cannot store control characters (vertical tab, NUL…); one such character used to make the
+    whole export fail. Replace each with a space (same length, so highlight offsets stay valid) and mark
+    truncation explicitly instead of cutting text silently."""
+    if isinstance(v, str):
+        v = ILLEGAL_CHARACTERS_RE.sub(" ", v)
+        if len(v) > MAX_CELL:
+            v = v[:MAX_CELL] + TRUNC_NOTE
+    return v
+
+
+def _append(ws, row):
+    """Append one row. Text that starts with = must never become an Excel formula (report text is data).
+    Only the new row is touched: the earlier version re-scanned the sheet (ws.max_row) after every row,
+    so export time grew with the square of the number of reports (1,000 reports: 13 s)."""
+    ws.append([_clean(v) for v in row])
+    r = ws._current_row
+    for i, v in enumerate(row, 1):
+        if isinstance(v, str) and v.startswith("="):
+            ws.cell(row=r, column=i).data_type = "s"
 
 
 def _header(ws, cols, widths):
-    ws.append(cols)
+    _append(ws, cols)
     for i, w in enumerate(widths, 1):
         c = ws.cell(row=1, column=i)
         c.fill, c.font = HEAD_FILL, HEAD_FONT
@@ -49,9 +68,11 @@ def _header(ws, cols, widths):
 
 
 def _highlighted(text, hits):
-    text = text[:MAX_CELL]
+    cut = len(text) > MAX_CELL
+    text = ILLEGAL_CHARACTERS_RE.sub(" ", text[:MAX_CELL])
+    hits = [h for h in hits if h.end <= len(text)]
     if not HAS_RICH or not hits:
-        return text
+        return text + (TRUNC_NOTE if cut else "")
     pos = 0
     parts = []
     red = InlineFont(b=True, color="C00000")
@@ -67,6 +88,8 @@ def _highlighted(text, hits):
         pos = h.end
     if pos < len(text):
         parts.append(text[pos:])
+    if cut:
+        parts.append(TRUNC_NOTE)
     return CellRichText(*parts)
 
 
@@ -102,9 +125,8 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         row = ids + [r.source, r.classification, r.score,
                "Yes" if r.requirement_met else "No", concepts, evidence[:MAX_CELL], negated[:MAX_CELL],
                changes] + [r.meta.get(k, "") for k in ai_keys]
-        ws.append(row)
-        _safe_row(ws)
-        rown = ws.max_row
+        _append(ws, row)
+        rown = ws._current_row
         if include_text:
             ws.cell(row=rown, column=len(cols)).value = _highlighted(r.text, r.hits)
         ws.cell(row=rown, column=cls_col).fill = FILLS.get(r.classification)
@@ -118,9 +140,8 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
                  "Sentence"], [16, 16, 22, 24, 18, 11, 12, 8, 100])
     for r in results:
         for h in r.hits:
-            ev.append([r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), h.concept, h.term, h.status,
+            _append(ev, [r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), h.concept, h.term, h.status,
                        h.change, h.section, h.contribution, h.sentence[:MAX_CELL]])
-            _safe_row(ev)
     ev.auto_filter.ref = ev.dimensions
 
     # ---------------- Summary ----------------
@@ -165,9 +186,8 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     keys = list(rows[0].keys()) if rows else ["MRN"]
     _header(pt, keys, [16, 9, 13, 14, 20, 10, 16, 20, 24])
     for d in rows:
-        pt.append([d[k] for k in keys])
-        _safe_row(pt)
-        pt.cell(row=pt.max_row, column=keys.index("Patient classification") + 1).fill = FILLS[d["Patient classification"]]
+        _append(pt, [d[k] for k in keys])
+        pt.cell(row=pt._current_row, column=keys.index("Patient classification") + 1).fill = FILLS[d["Patient classification"]]
     pt.auto_filter.ref = pt.dimensions
     pc = Counter(d["Patient classification"] for d in rows)
     sm["E20"] = "Patients"
@@ -192,8 +212,7 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
                  "Weight: impression section": profile.impression_bonus})
     _header(ri, ["Item", "Value"], [30, 90])
     for k, v in info.items():
-        ri.append([k, str(v)])
-        _safe_row(ri)
+        _append(ri, [k, str(v)])
 
     # ---------------- Profile ----------------
     pf = wb.create_sheet("Profile used")
@@ -223,22 +242,22 @@ def export_validation(val, profile, path):
     ws["A1"].font = Font(bold=True, size=15, color=NAVY)
     ws["A2"] = (f"{val['matched']} of {val['labels']} labelled reports matched by {val['key']}.  "
                 "Proportions with Wilson 95 % confidence intervals.")
-    ws.append([])
-    ws.append(["Metric", "Likely = positive", "Likely or Possible = positive"])
-    for c in ws[ws.max_row]:
+    _append(ws, [])
+    _append(ws, ["Metric", "Likely = positive", "Likely or Possible = positive"])
+    for c in ws[ws._current_row]:
         c.fill, c.font = HEAD_FILL, HEAD_FONT
     st, le = val["strict"], val["lenient"]
     for k in ("Sensitivity", "Specificity", "PPV", "NPV", "Accuracy"):
-        ws.append([k, _pct(st[k]), _pct(le[k])])
+        _append(ws, [k, _pct(st[k]), _pct(le[k])])
     for k in ("F1", "Kappa"):
-        ws.append([k if k == "F1" else "Cohen's kappa", f"{st[k]:.3f}", f"{le[k]:.3f}"])
+        _append(ws, [k if k == "F1" else "Cohen's kappa", f"{st[k]:.3f}", f"{le[k]:.3f}"])
     for k in ("TP", "FP", "FN", "TN", "N"):
-        ws.append([k, st[k], le[k]])
+        _append(ws, [k, st[k], le[k]])
 
     cv = wb.create_sheet("Score cut-offs")
     _header(cv, list(val["curve"][0].keys()) if val["curve"] else ["Score ≥"], [10, 13, 13, 10, 7, 7, 7, 7])
     for d in val["curve"]:
-        cv.append([round(v, 4) if isinstance(v, float) else v for v in d.values()])
+        _append(cv, [round(v, 4) if isinstance(v, float) else v for v in d.values()])
 
     if val.get("inter_rater"):
         ir = wb.create_sheet("Inter-rater")
@@ -246,19 +265,18 @@ def export_validation(val, profile, path):
         for k, v in val["inter_rater"].items():
             if k in ("n", "disagreements"):
                 continue
-            ir.append([k, round(v, 3) if v == v else "—"])
-        ir.append(["Reports labelled by both reviewers", val["inter_rater"]["n"]])
-        ir.append(["Reviewer disagreements (IDs)", ", ".join(val["inter_rater"]["disagreements"])[:MAX_CELL]])
+            _append(ir, [k, round(v, 3) if v == v else "—"])
+        _append(ir, ["Reports labelled by both reviewers", val["inter_rater"]["n"]])
+        _append(ir, ["Reviewer disagreements (IDs)", ", ".join(val["inter_rater"]["disagreements"])[:MAX_CELL]])
 
     er = wb.create_sheet("Disagreements")
     _header(er, ["MRN", "Accession", "Reference", "Accio", "Score", "Concepts found", "Key evidence", "Report"],
             [16, 16, 11, 11, 8, 40, 70, 90])
     for r, t in val["errors"]:
         ev = " | ".join(dict.fromkeys(f"[{h.concept}] {h.sentence} ({h.status})" for h in r.hits if not h.negated))
-        er.append([r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), "Positive" if t else "Negative",
+        _append(er, [r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), "Positive" if t else "Negative",
                    r.classification, r.score, ", ".join(r.found), ev[:MAX_CELL], r.text[:MAX_CELL]])
-        _safe_row(er)
-        for c in er[er.max_row]:
+        for c in er[er._current_row]:
             c.alignment = Alignment(vertical="top", wrap_text=True)
     wb.save(path)
     return path
@@ -272,15 +290,22 @@ def export_review(sample, path):
     _header(ws, ["Review #", "MRN", "Accession", "Report date", "Report text", "Reviewer label (1 = yes, 0 = no)",
                  "Reviewer notes"], [9, 16, 16, 13, 100, 16, 40])
     for i, r in enumerate(sample, 1):
-        ws.append([i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.meta.get("Report date", ""),
+        _append(ws, [i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.meta.get("Report date", ""),
                    r.text[:MAX_CELL], "", ""])
-        _safe_row(ws)
-        for c in ws[ws.max_row]:
+        for c in ws[ws._current_row]:
             c.alignment = Alignment(vertical="top", wrap_text=True)
-    key = wb.create_sheet("Accio key (hide)")
+    wb.save(path)
+    # Accio's answers go to a SEPARATE file: a hidden sheet in the reviewer's workbook can be un-hidden with
+    # one right-click, which would unblind the reviewer. (Validation does not need the key: it re-matches
+    # labels to the current results by MRN/accession.)
+    from pathlib import Path
+    p = Path(path)
+    key_path = p.with_name(p.stem + " - Accio key (do not share).xlsx")
+    kb = Workbook()
+    key = kb.active
+    key.title = "Accio key"
     _header(key, ["Review #", "MRN", "Accession", "Accio classification", "Score"], [9, 16, 16, 18, 8])
     for i, r in enumerate(sample, 1):
-        key.append([i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.classification, r.score])
-    key.sheet_state = "hidden"
-    wb.save(path)
-    return path
+        _append(key, [i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.classification, r.score])
+    kb.save(key_path)
+    return path, key_path

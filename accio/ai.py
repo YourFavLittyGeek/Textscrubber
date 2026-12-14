@@ -21,6 +21,17 @@ SYSTEM = ("You are a careful radiologist assisting a research study. Read the re
           'the answer, or empty>", "confidence": <0-100>}')
 
 
+# Never use a system/corporate proxy: urllib honours HTTP_PROXY even for localhost, which would send the
+# report text off this computer. No redirects either (a local server must not bounce us elsewhere).
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+MAX_CHARS = 12000
+
+
 def _local_only(host: str):
     if not re.match(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?/?$", host.strip()):
         raise ValueError("For patient privacy the AI reader only connects to a model on this computer "
@@ -30,7 +41,7 @@ def _local_only(host: str):
 def status(host=DEFAULT_HOST, timeout=2):
     """Return list of installed model names, or raise if Ollama is not running."""
     _local_only(host)
-    with urllib.request.urlopen(host.rstrip("/") + "/api/tags", timeout=timeout) as r:
+    with _OPENER.open(host.rstrip("/") + "/api/tags", timeout=timeout) as r:
         return [m["name"] for m in json.load(r).get("models", [])]
 
 
@@ -44,11 +55,11 @@ def review(text, question, model=DEFAULT_MODEL, host=DEFAULT_HOST, timeout=180):
     body = {
         "model": model, "stream": False, "format": "json", "options": {"temperature": 0, "seed": 42},
         "messages": [{"role": "system", "content": SYSTEM},
-                     {"role": "user", "content": f"{question}\n\nREPORT:\n{text[:12000]}"}],
+                     {"role": "user", "content": f"{question}\n\nREPORT:\n{text[:MAX_CHARS]}"}],
     }
     req = urllib.request.Request(host.rstrip("/") + "/api/chat", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _OPENER.open(req, timeout=timeout) as r:
         content = json.load(r)["message"]["content"]
     try:
         out = json.loads(content)
@@ -60,11 +71,12 @@ def review(text, question, model=DEFAULT_MODEL, host=DEFAULT_HOST, timeout=180):
     quote = str(out.get("quote", "")).strip()
     norm = lambda s: re.sub(r"\s+", " ", s).strip().lower()
     verified = bool(quote) and norm(quote) in norm(text)
-    if quote and not verified:
-        ans_note = " (quote not found in report — downgraded)"
-        ans = "uncertain" if ans == "yes" else ans
-    else:
-        ans_note = ""
+    ans_note = ""
+    if ans == "yes" and not verified:          # a "yes" must be backed by a verbatim quote (empty = not backed)
+        ans = "uncertain"
+        ans_note = " (no supporting quote — downgraded)" if not quote else " (quote not found in report — downgraded)"
+    if len(text) > MAX_CHARS:
+        ans_note += f" [AI read only the first {MAX_CHARS:,} characters]"
     try:
         conf = int(float(out.get("confidence", 0)))
     except (TypeError, ValueError):

@@ -5,6 +5,7 @@ from pathlib import Path
 from .engine import Profile, analyze_many
 from .export import export
 from .ingest import read_folder, read_table
+from .research import sha256_file
 
 
 def main():
@@ -29,6 +30,10 @@ def main():
             ap.error("--text-col is required for spreadsheets")
         reports = read_table(src, a.text_col, a.id_col, a.sheet, a.accession_col, a.date_col)
     results = analyze_many(reports, prof)
-    export(results, prof, a.output, include_text=not a.no_text)
+    run_info = {"Input": str(src), "Input type": "folder of files" if src.is_dir() else "spreadsheet",
+                "Input SHA-256": sha256_file(src), "Sheet": a.sheet or "", "Run from": "command line",
+                "Column mapping": "" if src.is_dir() else
+                f"Report text = {a.text_col}, MRN = {a.id_col}, Accession = {a.accession_col}, Date = {a.date_col}"}
+    export(results, prof, a.output, include_text=not a.no_text, run_info=run_info)
     counts = {k: sum(r.classification == k for r in results) for k in ("Likely", "Possible", "Unlikely")}
     print(f"{len(results)} reports -> {a.output}   {counts}")

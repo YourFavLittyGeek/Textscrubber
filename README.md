@@ -22,6 +22,13 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
+## What's new in v1.4 (engineering audit)
+- 26 bugs fixed: RTF and UTF-16 files are read correctly, a stray control character no longer breaks the Excel export, and invisible characters or Unicode dashes no longer hide findings. Validation counts each patient once. The AI reader ignores proxies.
+- Faster: Excel export 19×, analysis +33 %.
+- Privacy: the last session is stored in `%LOCALAPPDATA%\Accio` (not the cloud-synced Documents folder), with a *Remember last session* switch. The blinded review file no longer contains Accio's answers.
+- Shortcuts: Ctrl+O open · Ctrl+R run · Ctrl+S save project · Ctrl+F search · Ctrl+1–4 pages · Enter opens a report · Ctrl+C copies MRNs.
+- Full audit in [`docs/audit/`](docs/audit/FINAL_HANDOVER.md).
+
 ## What's new in v1.3
 - **AI second reader (optional, offline)** — a local model via [Ollama](https://ollama.com) reads the *Possible* reports and adds AI verdict / confidence / evidence columns. Only `localhost` is allowed, and a "yes" is kept only if the model quotes text that is really in the report.
 - **Projects & autosave** — *Save project / Open project* (`.accio` files); the last session is restored automatically when Accio starts.
