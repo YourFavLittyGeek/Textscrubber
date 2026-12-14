@@ -254,6 +254,32 @@ def export_validation(val, profile, path):
     for k in ("TP", "FP", "FN", "TN", "N"):
         _append(ws, [k, st[k], le[k]])
 
+    _append(ws, [])
+    if val.get("strict_w"):
+        sw, lw = val["strict_w"], val["lenient_w"]
+        _append(ws, ["Corrected for sampling", "Likely = positive", "Likely or Possible = positive"])
+        for c in ws[ws._current_row]:
+            c.fill, c.font = HEAD_FILL, HEAD_FONT
+        for k in ("Sensitivity", "Specificity", "PPV", "NPV", "Accuracy"):
+            _append(ws, [k, _pct(sw[k]), _pct(lw[k])])
+        for k in ("F1", "Kappa"):
+            _append(ws, [k if k == "F1" else "Cohen's kappa", f"{sw[k]:.3f}", f"{lw[k]:.3f}"])
+        for k in ("TP", "FP", "FN", "TN", "N"):
+            _append(ws, [f"{k} (estimated in cohort)", round(sw[k]), round(lw[k])])
+        _append(ws, [])
+        _append(ws, ["Accio class", "Cases in cohort", "Labelled", "Weight (cases represented by each)"])
+        for c in ws[ws._current_row]:
+            c.fill, c.font = HEAD_FILL, HEAD_FONT
+        for c in ("Likely", "Possible", "Unlikely"):
+            _append(ws, [c, val["cohort"][c], val["sampled"][c], round(val["weights"][c], 2)])
+        _append(ws, [])
+        _append(ws, ["Methods", "Because the reference-standard sample was stratified by Accio class, each labelled case "
+                     "was weighted by the inverse of its class sampling fraction (cohort count / labelled count) to "
+                     "estimate cohort-level accuracy; 95 % confidence intervals were obtained by stratified bootstrap "
+                     "(1,000 resamples, seed 2026)."])
+    elif val.get("weighted_note"):
+        _append(ws, ["Corrected for sampling", val["weighted_note"]])
+
     cv = wb.create_sheet("Score cut-offs")
     _header(cv, list(val["curve"][0].keys()) if val["curve"] else ["Score ≥"], [10, 13, 13, 10, 7, 7, 7, 7])
     for d in val["curve"]:

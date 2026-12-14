@@ -1,6 +1,10 @@
 # Changelog
 
 ## 1.4.0 — engineering audit (2026-12-14)
+### Validation corrected for the stratified sample
+* Each labelled case is weighted by cohort count / labelled count of its Accio class (inverse-probability weighting). Sensitivity, specificity, PPV and NPV are estimated for the whole cohort, with stratified-bootstrap 95 % CIs (1,000 resamples, seed 2026).
+* Validate page: "Correct for sampling" switch (on by default); the confusion matrix shows estimated cohort counts.
+* Validation workbook: raw and corrected tables, class weights, and a methods sentence. 5 new tests, including the worked example (sensitivity 97 % uncorrected vs 57 % corrected).
 ### All-in-one installer
 * `Accio-Setup.exe` bundles Python and every package; no separate Python install.
 * Optional installer box installs Ollama silently (downloaded from ollama.com). If the download fails, Accio is installed without it.

@@ -135,6 +135,52 @@ class ExportIntegrity(unittest.TestCase):
         self.assertEqual((c.value, c.data_type), ("=1+1", "s"))
 
 
+class SamplingWeights(unittest.TestCase):
+    """Worked example: 10,000 reports (100 Likely / 400 Possible / 9,500 Unlikely), stratified sample."""
+    def _val(self):
+        from accio.engine import Result
+        R = lambda i, c: Result(str(i), "", "", 0, c, True, {}, [], {"Accession": f"A{i}"})
+        res = ([R(i, "Likely") for i in range(100)] + [R(100 + i, "Possible") for i in range(400)]
+               + [R(500 + i, "Unlikely") for i in range(9500)])
+        lab = {**{f"A{i}": i < 45 for i in range(50)}, **{f"A{100 + i}": i < 20 for i in range(50)},
+               **{f"A{500 + i}": i < 2 for i in range(100)}}
+        return validate(res, lab, "Accession")
+
+    def test_unweighted_overstates_sensitivity(self):
+        v = self._val()
+        self.assertAlmostEqual(v["lenient"]["Sensitivity"][0], 65 / 67, places=3)
+        # 2 missed of 100 sampled Unlikely stand for 190 missed in the cohort: TP 90+160=250, FN 190
+        self.assertAlmostEqual(v["lenient_w"]["FN"], 190)
+        self.assertAlmostEqual(v["lenient_w"]["Sensitivity"][0], 250 / 440, places=4)
+        lo, hi = v["lenient_w"]["Sensitivity"][1:]
+        self.assertTrue(lo < 250 / 440 <= hi)
+
+    def test_weights(self):
+        v = self._val()
+        self.assertEqual(v["weights"], {"Likely": 2.0, "Possible": 8.0, "Unlikely": 95.0})
+
+    def test_unsampled_class_gives_note(self):
+        from accio.engine import Result
+        R = lambda i, c: Result(str(i), "", "", 0, c, True, {}, [], {"Accession": f"A{i}"})
+        v = validate([R(1, "Likely"), R(2, "Unlikely")], {"A1": True}, "Accession")
+        self.assertNotIn("strict_w", v)
+        self.assertIn("Unlikely", v["weighted_note"])
+
+    def test_random_sample_unchanged(self):
+        from accio.engine import Result
+        R = lambda i, c: Result(str(i), "", "", 0, c, True, {}, [], {"Accession": f"A{i}"})
+        res = [R(i, ("Likely", "Possible", "Unlikely")[i % 3]) for i in range(30)]
+        v = validate(res, {f"A{i}": i % 2 == 0 for i in range(30)}, "Accession")   # everything labelled
+        self.assertAlmostEqual(v["strict_w"]["Sensitivity"][0], v["strict"]["Sensitivity"][0])
+
+    def test_export_has_corrected_table(self):
+        from accio.export import export_validation
+        from openpyxl import load_workbook
+        export_validation(self._val(), P, TMP / "val.xlsx")
+        col = [c.value for c in load_workbook(TMP / "val.xlsx")["Validation"]["A"]]
+        self.assertIn("Corrected for sampling", col)
+
+
 class Blinding(unittest.TestCase):
     def test_B26_review_file_has_no_answers(self):
         from accio.export import export_review

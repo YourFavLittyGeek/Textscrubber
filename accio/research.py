@@ -169,8 +169,99 @@ def validate(results, labels, key):
     # disagreement at either operating point (Likely-only or Likely+Possible)
     errors = [(r, t) for r, t in matched
               if (r.classification == "Likely") != t or (r.classification != "Unlikely") != t]
-    return {"matched": len(matched), "labels": len(labels), "strict": strict, "lenient": lenient,
-            "curve": curve, "errors": errors, "key": key}
+    out = {"matched": len(matched), "labels": len(labels), "strict": strict, "lenient": lenient,
+           "curve": curve, "errors": errors, "key": key}
+    out.update(sampling_weighted(results, matched, key))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Correction for the stratified review sample
+# --------------------------------------------------------------------------- #
+def cohort_counts(results, key):
+    """Size of each Accio class in the whole run, in the same unit as the labels
+    (patients when matching by MRN — their highest-ranked report — otherwise reports)."""
+    if key == "MRN":
+        best = {}
+        for r in results:
+            k = norm_id(r.meta.get("MRN") or r.report_id)
+            if k not in best or RANK[r.classification] > RANK[best[k]]:
+                best[k] = r.classification
+        classes = best.values()
+    else:
+        classes = (r.classification for r in results)
+    n = {c: 0 for c in RANK}
+    for c in classes:
+        n[c] += 1
+    return n
+
+
+def _weighted_table(rows, positive):
+    """rows: (class, truth, weight). Weighted TP/FP/FN/TN and the derived proportions."""
+    tp = fp = fn = tn = 0.0
+    for cls, t, w in rows:
+        p = positive(cls)
+        if p and t:
+            tp += w
+        elif p:
+            fp += w
+        elif t:
+            fn += w
+        else:
+            tn += w
+    n = tp + fp + fn + tn
+    div = lambda a, b: a / b if b else float("nan")
+    out = {"TP": tp, "FP": fp, "FN": fn, "TN": tn, "N": n, "Sensitivity": div(tp, tp + fn),
+           "Specificity": div(tn, tn + fp), "PPV": div(tp, tp + fp), "NPV": div(tn, tn + fn),
+           "Accuracy": div(tp + tn, n)}
+    pr, se = out["PPV"], out["Sensitivity"]
+    out["F1"] = 2 * pr * se / (pr + se) if pr == pr and se == se and pr + se else float("nan")
+    if n:
+        po = (tp + tn) / n
+        pe = ((tp + fp) * (tp + fn) + (fn + tn) * (fp + tn)) / (n * n)
+        out["Kappa"] = (po - pe) / (1 - pe) if pe != 1 else float("nan")
+    else:
+        out["Kappa"] = float("nan")
+    return out
+
+
+def sampling_weighted(results, matched, key, reps=1000, seed=2026):
+    """Inverse-probability weighting for a sample stratified by Accio's class.
+
+    Each labelled case stands for N_class / n_class cases of the whole cohort (e.g. one sampled Unlikely
+    report for 95 real ones). Without this, a stratified sample over-represents Likely/Possible cases and
+    makes sensitivity, PPV and NPV look different from the cohort. 95 % CIs: stratified bootstrap
+    (resampling within each class, fixed seed). Returns {} when a class present in the cohort has no
+    labelled case — the cohort value cannot be estimated then."""
+    N = cohort_counts(results, key)
+    by = {c: [t for r, t in matched if r.classification == c] for c in RANK}
+    missing = [c for c in RANK if N[c] and not by[c]]
+    info = {"cohort": N, "sampled": {c: len(by[c]) for c in RANK}}
+    if missing or not matched:
+        info["weighted_note"] = ("Correction for sampling not possible: no labelled "
+                                 + " / ".join(missing) + " cases.") if missing else ""
+        return info
+    w = {c: (N[c] / len(by[c]) if by[c] else 0.0) for c in RANK}
+    info["weights"] = w
+    ops = {"strict": lambda c: c == "Likely", "lenient": lambda c: c != "Unlikely"}
+    rng = random.Random(seed)
+    boots = {o: [] for o in ops}
+    for _ in range(reps):
+        rows = []
+        for c in RANK:
+            if by[c]:
+                rows += [(c, rng.choice(by[c]), w[c]) for _ in by[c]]
+        for o, f in ops.items():
+            boots[o].append(_weighted_table(rows, f))
+    for o, f in ops.items():
+        est = _weighted_table([(c, t, w[c]) for c in RANK for t in by[c]], f)
+        for k in ("Sensitivity", "Specificity", "PPV", "NPV", "Accuracy"):
+            vals = sorted(b[k] for b in boots[o] if b[k] == b[k])
+            lo = vals[int(0.025 * (len(vals) - 1))] if vals else float("nan")
+            hi = vals[int(0.975 * (len(vals) - 1))] if vals else float("nan")
+            est[k] = (est[k], lo, hi)
+        info[o + "_w"] = est
+    return info
 
 
 # --------------------------------------------------------------------------- #

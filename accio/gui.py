@@ -1158,8 +1158,12 @@ class AccioApp(ctk.CTk):
                             command=lambda _: self._show_validation())
         self.val_mode.set("Likely = positive")
         self.val_mode.pack(side="right")
+        self.val_w = ctk.CTkSwitch(bar, text="Correct for sampling", font=F(12), text_color=TEXT,
+                                   progress_color=ACCENT, command=self._show_validation)
+        self.val_w.select()
+        self.val_w.pack(side="right", padx=16)
         self.val_note = ctk.CTkLabel(res, text="Run an analysis, then load expert labels to see the statistics.",
-                                     font=F(12), text_color=MUTED, anchor="w")
+                                     font=F(12), text_color=MUTED, anchor="w", justify="left")
         self.val_note.pack(fill="x", padx=18)
         tiles = ctk.CTkFrame(res, fg_color="transparent")
         tiles.pack(fill="x", padx=18, pady=14)
@@ -1231,7 +1235,9 @@ class AccioApp(ctk.CTk):
     def _show_validation(self):
         if not self.val:
             return
-        m = self.val["strict" if self.val_mode.get().startswith("Likely =") else "lenient"]
+        op = "strict" if self.val_mode.get().startswith("Likely =") else "lenient"
+        weighted = bool(self.val_w.get()) and (op + "_w") in self.val
+        m = self.val[op + "_w" if weighted else op]
         for k, (n, ci) in self.val_tiles.items():
             if k == "Kappa":
                 n.configure(text="—" if m[k] != m[k] else f"{m[k]:.2f}")
@@ -1241,12 +1247,16 @@ class AccioApp(ctk.CTk):
                 n.configure(text="—" if p != p else f"{p:.0%}")
                 ci.configure(text="" if p != p else f"95% CI {lo:.0%}–{hi:.0%}")
         for k, cell in self.cm_cells.items():
-            cell.configure(text=f"{k}\n{m[k]}")
+            cell.configure(text=f"{k}\n{m[k]:,.0f}" if weighted else f"{k}\n{m[k]}")
         self.val_note.configure(text=f"{self.val['matched']} of {self.val['labels']} labelled reports matched by "
                                      f"{self.val['key']}"
                                      + (f" · {self.val['unknown']} labels not recognised (left out)"
                                         if self.val.get("unknown") else "")
                                      + f" · {len(self.val['errors'])} disagreements to review"
+                                     + ("\nCorrected for the stratified sample: estimates for the whole cohort "
+                                        "(counts = estimated cases; 95 % CI by bootstrap)." if weighted else
+                                        ("\n" + self.val["weighted_note"] if self.val.get("weighted_note")
+                                         and self.val_w.get() else ""))
                                      + self._ir_text())
 
     def _ir_text(self):
