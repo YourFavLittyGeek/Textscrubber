@@ -22,11 +22,15 @@ NEG_PRE = [
 ]
 NEG_POST = [
     r"(?:is|are|was|were)?\s*not (?:seen|identified|present|demonstrated|visualized|evident|noted|detected)",
+    r"negative", r"none", r"not present",
     r"(?:is|are|was|were)? ?absent", r"(?:has|have) resolved", r"(?:is|are|was|were)? ?ruled out",
     r"(?:is|are|was|were)? ?excluded",
 ]
+# Graded certainty: "likely/probable" hedges are weaker than "possible/cannot exclude"
+PROBABLE = [r"likely", r"most likely", r"probable", r"probably", r"presumed", r"presumably",
+            r"compatible with", r"favou?r(?:s|ed)?"]
 UNCERTAIN = [
-    r"possible", r"possibly", r"probable", r"probably", r"likely", r"questionable",
+    r"possible", r"possibly", r"questionable", r"unlikely",
     r"cannot (?:be )?exclude[d]?", r"can ?not (?:be )?(?:excluded|ruled out)", r"suspicious for",
     r"suspected", r"suggestive of", r"may represent", r"might represent", r"could represent",
     r"concern for", r"differential", r"versus", r"vs\.?", r"equivocal", r"\?",
@@ -35,13 +39,19 @@ HISTORICAL = [
     r"prior", r"previous", r"previously", r"history of", r"known", r"old", r"remote",
     r"since", r"compared (?:to|with)", r"interval",
 ]
+# Look like negation but are not ("no change in the edema", "not only ...")
+PSEUDO_NEG = [r"no (?:significant |interval |appreciable )?change", r"not only", r"no increase", r"no decrease",
+              r"not changed", r"without (?:significant )?change", r"no new", r"no further", r"not significantly changed"]
+# The finding belongs to someone else (family history)
+EXPERIENCER = [r"family history", r"(?:his|her|the patient'?s)? ?(?:father|mother|brother|sister|sibling|son|daughter|"
+               r"parent|grandfather|grandmother|uncle|aunt|cousin)s?"]
 # words that break a negation scope ("no bleed but edema is present")
 SCOPE_BREAK = r"\b(?:but|however|although|though|except|whereas|yet|aside from|apart from)\b|[;:]"
 
 SECTION_RE = re.compile(
-    r"^\s*(?P<name>clinical (?:history|indication|information|details)|history|indication|"
-    r"reason for (?:exam|study)|technique|comparison|findings?|report|impressions?|"
-    r"conclusions?|opinion|summary|diagnosis|recommendations?)\s*[:\-]",
+    r"^[ \t]*(?P<name>clinical (?:history|indication|information|details)|history|indications?|"
+    r"reason for (?:exam|study|examination)|technique|comparison|findings?|report|impressions?|"
+    r"conclusions?|opinion|summary|diagnosis|recommendations?)[ \t]*(?:[:\-]|$)",
     re.IGNORECASE | re.MULTILINE,
 )
 SECTION_KIND = {
@@ -55,6 +65,7 @@ SECTION_KIND = {
 # Weight multipliers
 F_NEGATED = 0.0
 F_UNCERTAIN = 0.5
+F_PROBABLE = 0.75
 F_HISTORY_SECTION = 0.5
 F_HISTORICAL = 0.75
 
@@ -66,6 +77,9 @@ def _cue_regex(cues):
 NEG_PRE_RE = _cue_regex(NEG_PRE)
 NEG_POST_RE = re.compile(r"^\W{0,3}(?:\w+\W+){0,3}?(?:" + "|".join(NEG_POST) + r")", re.IGNORECASE)
 UNCERTAIN_RE = re.compile(r"(?:(?<![\w])(?:" + "|".join(UNCERTAIN[:-1]) + r")(?![\w]))|\?", re.IGNORECASE)
+PROBABLE_RE = _cue_regex(PROBABLE)
+PSEUDO_RE = _cue_regex(PSEUDO_NEG)
+EXPERIENCER_RE = _cue_regex(EXPERIENCER)
 HIST_RE = _cue_regex(HISTORICAL)
 SCOPE_RE = re.compile(SCOPE_BREAK, re.IGNORECASE)
 
@@ -89,7 +103,8 @@ def term_to_regex(term: str) -> re.Pattern:
     Spaces also match hyphens / several spaces. All-caps short acronyms are
     case-sensitive so that 'CAA' does not match inside ordinary words."""
     term = term.strip()
-    is_acronym = term.isupper() and len(term.replace("-", "")) <= 6 and " " not in term
+    caps = sum(ch.isupper() for ch in term)
+    is_acronym = " " not in term and len(term.replace("-", "")) <= 6 and caps >= 2 and caps >= len(term) // 2
     parts = []
     for ch in term:
         if ch == "*":
@@ -112,6 +127,7 @@ class Profile:
     concepts: list[Concept] = field(default_factory=list)
     # list of groups; requirement is met when ALL concepts of ANY group are present
     required_groups: list[list[str]] = field(default_factory=list)
+    any_re: re.Pattern | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: str | Path) -> "Profile":
@@ -132,6 +148,9 @@ class Profile:
         )
         for c in p.concepts:
             c.compile()
+        pats = [pt for c in p.concepts for pt in c.patterns]
+        # one combined case-insensitive search used only as a quick "anything here?" pre-filter
+        p.any_re = re.compile("|".join(f"(?:{pt.pattern})" for pt in pats), re.IGNORECASE) if pats else None
         return p
 
     def to_dict(self) -> dict:
@@ -162,12 +181,17 @@ class Hit:
     uncertain: bool = False
     historical: bool = False
     contribution: float = 0.0
+    probable: bool = False
+    other_person: bool = False
 
     @property
     def status(self) -> str:
         if self.negated:
             return "negated"
-        flags = [n for n, v in (("uncertain", self.uncertain), ("historical", self.historical)) if v]
+        if self.other_person:
+            return "family / other person"
+        flags = [n for n, v in (("uncertain", self.uncertain), ("probable", self.probable),
+                                ("historical", self.historical)) if v]
         if self.section == "history":
             flags.append("clinical history")
         return ", ".join(flags) or "affirmed"
@@ -214,22 +238,32 @@ def _sentences(text: str):
 
 
 def _context(sentence: str, rel_start: int, rel_end: int):
+    """Return (negated, uncertain, probable, historical, other_person) for one mention."""
     before = sentence[:rel_start]
     after = sentence[rel_end:]
-    # only look back to the last scope breaker
     breaks = list(SCOPE_RE.finditer(before))
     if breaks:
         before = before[breaks[-1].end():]
     b = SCOPE_RE.search(after)
     after_scope = after[: b.start()] if b else after
+    # "Microbleeds: negative" — a colon right after the term introduces its value
+    after_val = after[:40] if after.lstrip().startswith(":") else after_scope
+    win = before[-80:]
 
-    negated = bool(NEG_PRE_RE.search(before[-80:])) or bool(NEG_POST_RE.search(after_scope[:60]))
-    uncertain = bool(UNCERTAIN_RE.search(before[-80:])) or bool(UNCERTAIN_RE.search(after_scope[:40]))
-    historical = bool(HIST_RE.search(before[-60:])) or bool(re.search(r"(?:has|have) resolved|unchanged|stable", after_scope[:50], re.I))
+    # pseudo-negations are removed before looking for negation cues
+    pm = PSEUDO_RE.search(win)
+    pseudo = bool(pm) and not pm.group().lower().startswith("not only")   # "no change" implies a prior finding
+    neg_win = PSEUDO_RE.sub(" ", win)
+    negated = bool(NEG_PRE_RE.search(neg_win)) or bool(NEG_POST_RE.search(after_val[:60]))
+    uncertain = bool(UNCERTAIN_RE.search(win)) or bool(UNCERTAIN_RE.search(after_scope[:40]))
+    probable = (not uncertain) and (bool(PROBABLE_RE.search(win)) or bool(PROBABLE_RE.search(after_scope[:30])))
+    historical = pseudo or bool(HIST_RE.search(before[-60:])) or bool(
+        re.search(r"(?:has|have) resolved|unchanged|stable", after_scope[:50], re.I))
+    other = bool(EXPERIENCER_RE.search(sentence[:rel_start]))
     # "cannot exclude X" is uncertainty, not negation
     if negated and re.search(r"can ?not (?:be )?(?:exclude|rule)|cannot exclude|not excluded", sentence, re.I):
         negated, uncertain = False, True
-    return negated, uncertain, historical
+    return negated, uncertain, probable, historical, other
 
 
 def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", meta: dict | None = None) -> Result:
@@ -243,21 +277,25 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
         return "findings"
 
     hits: list[Hit] = []
+    if profile.any_re is not None and not profile.any_re.search(text):
+        return Result(report_id, source, text, 0, "Unlikely", not profile.required_groups, {}, [], dict(meta or {}))
     for s_start, s_end in _sentences(text):
         sentence = text[s_start:s_end]
         for concept in profile.concepts:
             for pat in concept.patterns:
                 for m in pat.finditer(sentence):
-                    neg, unc, hist = _context(sentence, m.start(), m.end())
+                    neg, unc, prob, hist, other = _context(sentence, m.start(), m.end())
                     sec = section_of(s_start + m.start())
                     h = Hit(concept.name, m.group(), s_start + m.start(), s_start + m.end(),
-                            sentence.strip(), sec, neg, unc, hist)
+                            sentence.strip(), sec, neg, unc, hist, probable=prob, other_person=other)
                     f = 1.0
-                    if neg:
+                    if neg or other:
                         f = F_NEGATED
                     else:
                         if unc:
                             f *= F_UNCERTAIN
+                        if prob:
+                            f *= F_PROBABLE
                         if hist:
                             f *= F_HISTORICAL
                         if sec == "history":
@@ -288,7 +326,8 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
     score = round(sum(found.values()), 2)
 
     # the requirement needs confident (not negated, not uncertain) mentions
-    present = {h.concept for h in hits if not h.negated and not h.uncertain and h.contribution > 0}
+    present = {h.concept for h in hits
+               if not h.negated and not h.other_person and not h.uncertain and h.contribution > 0}
     req = (not profile.required_groups) or any(all(c in present for c in g) for g in profile.required_groups)
 
     if score >= profile.likely_threshold and req:

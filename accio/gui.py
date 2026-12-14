@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import queue
 import threading
 import traceback
 from datetime import datetime
@@ -15,8 +16,9 @@ from tkinter import filedialog, messagebox, ttk
 import customtkinter as ctk
 
 from . import __version__
-from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_UNCERTAIN, Profile, analyze, analyze_many
-from .export import export
+from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
+from .export import export, export_review, export_validation
+from .research import parse_label, review_sample, sha256_file, validate
 from .ingest import guess_mapping, read_folder, read_table, sheet_names, table_preview
 
 SHORT_VERSION = ".".join(__version__.split(".")[:2])
@@ -379,7 +381,10 @@ def methods_text(prof: Profile) -> str:
         f"concepts, each represented by a list of synonyms and spelling variants: {concepts}. "
         f"Reports were segmented into sections and sentences, and every concept mention was assessed for "
         f"context: negated mentions (e.g. “no”, “without”, “has resolved”) contributed no points, uncertain "
-        f"mentions (e.g. “possible”, “cannot be excluded”) were weighted ×{F_UNCERTAIN:g}, mentions referring to "
+        f"mentions (e.g. “possible”, “cannot be excluded”) were weighted ×{F_UNCERTAIN:g}, probable mentions "
+        f"(e.g. “likely”, “compatible with”) ×{F_PROBABLE:g}, mentions attributed to another person (e.g. family "
+        f"history) contributed no points, pseudo-negations (e.g. “no change in”) were not treated as negation, "
+        f"mentions referring to "
         f"prior examinations ×{F_HISTORICAL:g}, and mentions within the clinical-history/indication section "
         f"×{F_HISTORY_SECTION:g}; mentions in the impression/conclusion section were weighted "
         f"×{prof.impression_bonus:g}. Each concept contributed once per report (its highest-weighted mention). "
@@ -507,6 +512,94 @@ class ColumnMapper(ctk.CTkToplevel):
             self.err.configure(text="Each column can only have one role.")
             return
         self.on_done(m, self.sheet.get() or None)
+        self.destroy()
+
+
+# --------------------------------------------------------------------------- #
+# Labels dialog (validation)
+# --------------------------------------------------------------------------- #
+class LabelsDialog(ctk.CTkToplevel):
+    def __init__(self, master, path, on_done):
+        super().__init__(master, fg_color=BG)
+        self.title(f"{APP_NAME} – Expert labels")
+        self.geometry("620x420")
+        self.path, self.on_done = path, on_done
+        sheets = sheet_names(path)
+        self.sheet = tk.StringVar(value=sheets[0] if sheets else "")
+        ctk.CTkLabel(self, text="Expert labels", font=F(19, "bold"), text_color=TEXT).pack(anchor="w", padx=24,
+                                                                                          pady=(20, 0))
+        ctk.CTkLabel(self, text=Path(path).name, font=F(13), text_color=MUTED).pack(anchor="w", padx=24)
+        c = card(self)
+        c.pack(fill="x", padx=24, pady=14)
+        g = ctk.CTkFrame(c, fg_color="transparent")
+        g.pack(fill="x", padx=18, pady=16)
+        self.key = tk.StringVar(value="MRN")
+        self.id_col, self.lab_col = tk.StringVar(), tk.StringVar()
+        rows = [("Sheet", None), ("Match reports on", None), ("ID column", self.id_col), ("Label column", self.lab_col)]
+        for i, (lbl, _v) in enumerate(rows):
+            ctk.CTkLabel(g, text=lbl, font=F(13), text_color=MUTED, width=150, anchor="w").grid(row=i, column=0,
+                                                                                              sticky="w", pady=5)
+        option_menu(g, sheets or [""], self.sheet, lambda _: self._load(), width=300).grid(row=0, column=1)
+        seg(g, ["MRN", "Accession"], variable=self.key).grid(row=1, column=1, sticky="w")
+        self.id_menu = option_menu(g, [], self.id_col, lambda _: self._count(), width=300)
+        self.id_menu.grid(row=2, column=1)
+        self.lab_menu = option_menu(g, [], self.lab_col, lambda _: self._count(), width=300)
+        self.lab_menu.grid(row=3, column=1)
+        self.info = ctk.CTkLabel(self, text="", font=F(12), text_color=MUTED, anchor="w", justify="left")
+        self.info.pack(fill="x", padx=24)
+        bot = ctk.CTkFrame(self, fg_color="transparent")
+        bot.pack(fill="x", side="bottom", padx=24, pady=16)
+        accent_button(bot, "Compare with Accio", self._ok, width=180).pack(side="right")
+        ghost_button(bot, "Cancel", self.destroy, width=90).pack(side="right", padx=10)
+        self._load()
+        modal(self, master)
+
+    def _load(self):
+        from .ingest import _table_rows
+        rows = _table_rows(Path(self.path), self.sheet.get() or None)
+        self.header = [str(c) if c is not None else f"Column {i+1}" for i, c in enumerate(rows[0])] if rows else []
+        self.rows = rows[1:]
+        for m in (self.id_menu, self.lab_menu):
+            m.configure(values=self.header or [""])
+        low = [h.lower() for h in self.header]
+        acc = next((h for h, l in zip(self.header, low) if "accession" in l), None)
+        mrn = next((h for h, l in zip(self.header, low) if "mrn" in l or "patient" in l), None)
+        lab = next((h for h, l in zip(self.header, low) if "label" in l or "reference" in l or "truth" in l
+                    or "diagnosis" in l or "outcome" in l), self.header[-1] if self.header else "")
+        self.key.set("MRN" if mrn else ("Accession" if acc else "MRN"))
+        self.id_col.set(mrn or acc or (self.header[0] if self.header else ""))
+        self.lab_col.set(lab)
+        self._count()
+
+    def _collect(self):
+        from .ingest import _fmt
+        if self.id_col.get() not in self.header or self.lab_col.get() not in self.header:
+            return {}, 0
+        ii, li = self.header.index(self.id_col.get()), self.header.index(self.lab_col.get())
+        labels, unknown = {}, 0
+        for r in self.rows:
+            k = _fmt(r[ii]) if ii < len(r) else ""
+            v = parse_label(_fmt(r[li])) if li < len(r) and r[li] is not None else None
+            if not k or (li < len(r) and (r[li] is None or str(r[li]).strip() == "")):
+                continue
+            if v is None:
+                unknown += 1
+                continue
+            labels[k] = v
+        return labels, unknown
+
+    def _count(self):
+        labels, unknown = self._collect()
+        pos = sum(labels.values())
+        self.info.configure(text=f"{len(labels)} labelled reports · {pos} positive · {len(labels) - pos} negative"
+                                 + (f" · {unknown} not recognised (use 1/0 or yes/no)" if unknown else ""))
+
+    def _ok(self):
+        labels, unknown = self._collect()
+        if not labels:
+            self.info.configure(text="No usable labels found — check the columns.", text_color=_t("bad"))
+            return
+        self.on_done(labels, self.key.get(), unknown)
         self.destroy()
 
 
@@ -686,6 +779,7 @@ class ProfileEditor(ctk.CTkToplevel):
 class AccioApp(ctk.CTk):
     PAGES = (("Analyze", "analyze", "Analyze reports", "Choose a search profile, load your reports and run."),
              ("Single report", "report", "Single report", "Paste one report to test and fine-tune the active profile."),
+             ("Validate", "validate", "Validate", "Measure Accio against expert labels — sensitivity, specificity, PPV, κ."),
              ("Methods", "methods", "Methods", "Auto-generated description of the active profile, ready to adapt."))
 
     def __init__(self):
@@ -704,6 +798,8 @@ class AccioApp(ctk.CTk):
         self.mapping: dict = self.settings.get("mapping", {})
         self.sheet = None
         self.cls_filter = "All"
+        self.val = None
+        self._q = queue.Queue()
 
         self.grid_columnconfigure(2, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -730,6 +826,20 @@ class AccioApp(ctk.CTk):
         self.show_page("Analyze")
         self.load_profiles(Path(self.settings["profile"]) if self.settings.get("profile") else None)
         self._update_source_label()
+        self.after(100, self._poll)
+
+    def _poll(self):
+        """Run UI updates posted by the worker thread (Tk is not thread-safe)."""
+        try:
+            while True:
+                fn, args = self._q.get_nowait()
+                fn(*args)
+        except queue.Empty:
+            pass
+        self.after(80, self._poll)
+
+    def _ui(self, fn, *args):
+        self._q.put((fn, args))
 
     # ------------------------------------------------------------ sidebar (Percival #side)
     def _build_sidebar(self):
@@ -949,6 +1059,135 @@ class AccioApp(ctk.CTk):
         self.try_expl = ThemedText(c, mono=True, state="disabled")
         self.try_expl.pack(fill="both", expand=True, padx=4, pady=6)
 
+    # ------------------------------------------------------------ validate page
+    def _page_validate(self, page, hdr):
+        self.val_save_btn = ghost_button(hdr, "Save validation report", self.save_validation, width=180,
+                                         state="disabled")
+        self.val_save_btn.pack(side="right")
+
+        top = ctk.CTkFrame(page, fg_color="transparent")
+        top.pack(fill="x")
+        top.grid_columnconfigure((0, 1), weight=1, uniform="v")
+        a = card(top)
+        a.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        step_title(a, 1, "Create a blinded review sample",
+                   "Random, stratified sample of the last run (50 Likely · 50 Possible · 100 Unlikely),\n"
+                   "shuffled, without Accio's answer. An expert fills the label column.")
+        ghost_button(a, "Create review sample…", self.make_review_sample).pack(anchor="w", padx=18, pady=16)
+        b = card(top)
+        b.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        step_title(b, 2, "Load the expert labels",
+                   "Any Excel/CSV with an MRN or accession column and a label column\n"
+                   "(1/0, yes/no, positive/negative). The review sample works as-is.")
+        ghost_button(b, "Load labels…", self.load_labels).pack(anchor="w", padx=18, pady=16)
+
+        res = card(page)
+        res.pack(fill="both", expand=True, pady=(18, 0))
+        bar = ctk.CTkFrame(res, fg_color="transparent")
+        bar.pack(fill="x", padx=18, pady=(14, 6))
+        ctk.CTkLabel(bar, text="Agreement with the reference standard", font=F(15, "bold"),
+                     text_color=TEXT).pack(side="left")
+        self.val_mode = seg(bar, ["Likely = positive", "Likely or Possible = positive"],
+                            command=lambda _: self._show_validation())
+        self.val_mode.set("Likely = positive")
+        self.val_mode.pack(side="right")
+        self.val_note = ctk.CTkLabel(res, text="Run an analysis, then load expert labels to see the statistics.",
+                                     font=F(12), text_color=MUTED, anchor="w")
+        self.val_note.pack(fill="x", padx=18)
+        tiles = ctk.CTkFrame(res, fg_color="transparent")
+        tiles.pack(fill="x", padx=18, pady=14)
+        self.val_tiles = {}
+        for i, k in enumerate(("Sensitivity", "Specificity", "PPV", "NPV", "Kappa")):
+            tiles.grid_columnconfigure(i, weight=1, uniform="vt")
+            t = card(tiles)
+            t.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
+            n = ctk.CTkLabel(t, text="—", font=F(24, "bold"), text_color=TEXT, height=30)
+            n.pack(anchor="w", padx=16, pady=(12, 0))
+            c = ctk.CTkLabel(t, text=k if k != "Kappa" else "Cohen's κ", font=F(12), text_color=MUTED, height=16)
+            c.pack(anchor="w", padx=16)
+            ci = ctk.CTkLabel(t, text="", font=F(11), text_color=MUTED, height=16)
+            ci.pack(anchor="w", padx=16, pady=(0, 12))
+            self.val_tiles[k] = (n, ci)
+        cm = ctk.CTkFrame(res, fg_color="transparent")
+        cm.pack(anchor="w", padx=18, pady=(0, 16))
+        ctk.CTkLabel(cm, text="", width=150).grid(row=0, column=0)
+        for j, h in enumerate(("Reference +", "Reference −")):
+            ctk.CTkLabel(cm, text=h, font=F(12), text_color=MUTED, width=120).grid(row=0, column=j + 1)
+        self.cm_cells = {}
+        for i, (h, keys) in enumerate((("Accio +", ("TP", "FP")), ("Accio −", ("FN", "TN")))):
+            ctk.CTkLabel(cm, text=h, font=F(12), text_color=MUTED, width=150, anchor="e").grid(row=i + 1, column=0,
+                                                                                            padx=10)
+            for j, k in enumerate(keys):
+                good = k in ("TP", "TN")
+                cell = ctk.CTkLabel(cm, text=f"{k}\n—", font=F(14, "bold"), width=120, height=56, corner_radius=8,
+                                    fg_color=CLS_PILL["Likely"] if good else _tint("bad", p=0.14),
+                                    text_color=CLS_FG["Likely"] if good else _t("bad"))
+                cell.grid(row=i + 1, column=j + 1, padx=3, pady=3)
+                self.cm_cells[k] = cell
+
+    def make_review_sample(self):
+        if not self.results:
+            return messagebox.showwarning(APP_NAME, "Run an analysis first (Analyze page).")
+        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
+                                         initialfile=f"Accio review sample {datetime.now():%Y-%m-%d}.xlsx")
+        if not p:
+            return
+        sample = review_sample(self.results)
+        try:
+            export_review(sample, p)
+        except PermissionError:
+            return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
+        messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} reports saved.\n\n"
+                                      "Give it to the expert reviewer. When the label column is filled,\n"
+                                      "come back here and press “Load labels…”.")
+        open_path(p)
+
+    def load_labels(self):
+        if not self.results:
+            return messagebox.showwarning(APP_NAME, "Run an analysis first (Analyze page).")
+        p = filedialog.askopenfilename(title="Expert labels", filetypes=[("Spreadsheets", "*.xlsx *.csv")])
+        if p:
+            LabelsDialog(self, p, self._labels_loaded)
+
+    def _labels_loaded(self, labels, key, unknown):
+        self.val = validate(self.results, labels, key)
+        self.val["unknown"] = unknown
+        self.val_save_btn.configure(state="normal")
+        self._show_validation()
+
+    def _show_validation(self):
+        if not self.val:
+            return
+        m = self.val["strict" if self.val_mode.get().startswith("Likely =") else "lenient"]
+        for k, (n, ci) in self.val_tiles.items():
+            if k == "Kappa":
+                n.configure(text="—" if m[k] != m[k] else f"{m[k]:.2f}")
+                ci.configure(text="")
+            else:
+                p, lo, hi = m[k]
+                n.configure(text="—" if p != p else f"{p:.0%}")
+                ci.configure(text="" if p != p else f"95% CI {lo:.0%}–{hi:.0%}")
+        for k, cell in self.cm_cells.items():
+            cell.configure(text=f"{k}\n{m[k]}")
+        self.val_note.configure(text=f"{self.val['matched']} of {self.val['labels']} labelled reports matched by "
+                                     f"{self.val['key']}"
+                                     + (f" · {self.val['unknown']} labels not recognised (left out)"
+                                        if self.val.get("unknown") else "")
+                                     + f" · {len(self.val['errors'])} disagreements to review")
+
+    def save_validation(self):
+        prof = self.current_profile()
+        if not self.val or not prof:
+            return
+        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
+                                         initialfile=f"Accio validation {datetime.now():%Y-%m-%d}.xlsx")
+        if p:
+            try:
+                export_validation(self.val, prof, p)
+                open_path(p)
+            except PermissionError:
+                messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
+
     # ------------------------------------------------------------ methods page
     def _page_methods(self, page, hdr):
         accent_button(hdr, "Copy paragraph", self._copy_methods, width=150).pack(side="right")
@@ -1143,19 +1382,23 @@ class AccioApp(ctk.CTk):
 
             def prog(i, n):
                 if i % 25 == 0 or i == n:
-                    self.after(0, self._progress, i, n)
+                    self._ui(self._progress, i, n)
 
             results = analyze_many(reports, prof, prog)
-            self.after(0, lambda: self.status.configure(text="Writing Excel file…"))
+            self._ui(lambda: self.status.configure(text="Writing Excel file…"))
+            run_info = {"Input": src, "Input type": "spreadsheet" if is_table else "folder of files",
+                        "Input SHA-256": sha256_file(src), "Sheet": sheet or "",
+                        "Column mapping": ", ".join(f"{k} = {v}" for k, v in mapping.items()) if is_table else "",
+                        "Empty reports skipped": "yes (rows with no report text)" if is_table else "n/a"}
             try:
-                export(results, prof, out, include_text=inc)
+                export(results, prof, out, include_text=inc, run_info=run_info)
             except PermissionError:
                 raise PermissionError(f"Cannot write {out}.\nIs the file open in Excel? Close it and try again.")
             secs = (datetime.now() - t0).total_seconds()
-            self.after(0, self._done, results, out, secs)
+            self._ui(self._done, results, out, secs)
         except Exception as e:
             traceback.print_exc()
-            self.after(0, self._failed, e)
+            self._ui(self._failed, e)
 
     def _progress(self, i, n):
         self.progress.set(i / max(n, 1))

@@ -1,4 +1,4 @@
-# Accio v1.1
+# Accio v1.2
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -21,6 +21,21 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.2
+- **Validate page**: blinded review sample → expert labels → sensitivity, specificity, PPV, NPV (Wilson 95 % CI), Cohen's κ, confusion matrix, score cut-off table and a list of disagreements
+- **Patients sheet**: one row per MRN with the highest classification and the first Likely date and accession
+- **Run info sheet**: SHA-256 hashes of the input file and the profile, the column mapping, the version and the weights, for reproducibility
+- Smarter context:
+  - pseudo-negation ("no change in…");
+  - family history ("father had…");
+  - "X: negative";
+  - section headers without a colon;
+  - graded certainty (likely ×0.75, possible ×0.5);
+  - mixed-case acronyms.
+- Report text can no longer become an Excel formula
+- Up to ~5× faster on typical cohorts; 17 automated tests (`python -m unittest discover tests`)
+- Full audit and roadmap: [docs/AUDIT_v1.2.md](docs/AUDIT_v1.2.md)
 
 ## What's new in v1.1
 - **Interface uses the Percival design system**: same colour tokens, sidebar, header bar, cards, segmented controls, stat tiles and pills; dark mode by default

@@ -22,9 +22,20 @@ FILLS = {
     "Possible": PatternFill("solid", fgColor="FFEB9C"),
     "Unlikely": PatternFill("solid", fgColor="F2F2F2"),
 }
-HEAD_FILL = PatternFill("solid", fgColor="4B2E83")
+from . import __version__
+from .research import patient_rollup, sha256_profile
+
+NAVY = "1E2B4A"          # from the Accio icon
+HEAD_FILL = PatternFill("solid", fgColor=NAVY)
 HEAD_FONT = Font(bold=True, color="FFFFFF")
 MAX_CELL = 32000  # Excel cell limit is 32767
+
+
+def _safe_row(ws):
+    """Text that starts with = must never become an Excel formula (report text is data)."""
+    for c in ws[ws.max_row]:
+        if c.data_type == "f":
+            c.data_type = "s"
 
 
 def _header(ws, cols, widths):
@@ -59,7 +70,7 @@ def _highlighted(text, hits):
     return CellRichText(*parts)
 
 
-def export(results, profile, path, include_text=True):
+def export(results, profile, path, include_text=True, run_info: dict | None = None):
     wb = Workbook()
 
     # ---------------- Results ----------------
@@ -86,6 +97,7 @@ def export(results, profile, path, include_text=True):
         row = ids + [r.source, r.classification, r.score,
                "Yes" if r.requirement_met else "No", concepts, evidence[:MAX_CELL], negated[:MAX_CELL]]
         ws.append(row)
+        _safe_row(ws)
         rown = ws.max_row
         if include_text:
             ws.cell(row=rown, column=len(cols)).value = _highlighted(r.text, r.hits)
@@ -96,11 +108,13 @@ def export(results, profile, path, include_text=True):
 
     # ---------------- Evidence ----------------
     ev = wb.create_sheet("Evidence")
-    _header(ev, ["Report ID / MRN", "Concept", "Matched text", "Status", "Section", "Points", "Sentence"],
-            [16, 22, 24, 18, 12, 8, 100])
+    _header(ev, ["MRN / Report ID", "Accession", "Concept", "Matched text", "Status", "Section", "Points",
+                 "Sentence"], [16, 16, 22, 24, 18, 12, 8, 100])
     for r in results:
         for h in r.hits:
-            ev.append([r.report_id, h.concept, h.term, h.status, h.section, h.contribution, h.sentence[:MAX_CELL]])
+            ev.append([r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), h.concept, h.term, h.status,
+                       h.section, h.contribution, h.sentence[:MAX_CELL]])
+            _safe_row(ev)
     ev.auto_filter.ref = ev.dimensions
 
     # ---------------- Summary ----------------
@@ -108,8 +122,8 @@ def export(results, profile, path, include_text=True):
     sm.column_dimensions["A"].width = 30
     sm.column_dimensions["B"].width = 14
     sm.column_dimensions["C"].width = 12
-    sm["A1"] = f"Accio v1.1 — {profile.name}"
-    sm["A1"].font = Font(bold=True, size=16, color="4B2E83")
+    sm["A1"] = f"Accio v{__version__} — {profile.name}"
+    sm["A1"].font = Font(bold=True, size=16, color=NAVY)
     sm["A2"] = f"Generated {datetime.now():%Y-%m-%d %H:%M} · {len(results)} reports"
     sm["A4"], sm["B4"], sm["C4"] = "Classification", "Reports", "%"
     for c in ("A4", "B4", "C4"):
@@ -139,6 +153,42 @@ def export(results, profile, path, include_text=True):
     chart.height, chart.width = 7, 12
     sm.add_chart(chart, "E4")
 
+    # ---------------- Patients ----------------
+    rows = patient_rollup(results)
+    pt = wb.create_sheet("Patients", 1)
+    keys = list(rows[0].keys()) if rows else ["MRN"]
+    _header(pt, keys, [16, 9, 13, 14, 20, 10, 16, 20, 24])
+    for d in rows:
+        pt.append([d[k] for k in keys])
+        _safe_row(pt)
+        pt.cell(row=pt.max_row, column=keys.index("Patient classification") + 1).fill = FILLS[d["Patient classification"]]
+    pt.auto_filter.ref = pt.dimensions
+    pc = Counter(d["Patient classification"] for d in rows)
+    sm["E20"] = "Patients"
+    sm["E20"].font = Font(bold=True)
+    for i, k in enumerate(["Likely", "Possible", "Unlikely"], start=21):
+        sm.cell(row=i, column=5, value=k).fill = FILLS[k]
+        sm.cell(row=i, column=6, value=pc.get(k, 0))
+    sm.cell(row=24, column=5, value="Unique patients")
+    sm.cell(row=24, column=6, value=len(rows))
+
+    # ---------------- Run info (provenance) ----------------
+    ri = wb.create_sheet("Run info")
+    ri.column_dimensions["A"].width = 30
+    ri.column_dimensions["B"].width = 90
+    info = {"Accio version": __version__, "Run date": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+            "Profile": profile.name, "Profile SHA-256": sha256_profile(profile),
+            "Reports analysed": len(results), "Unique patients": len(rows)}
+    info.update(run_info or {})
+    from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN
+    info.update({"Weight: uncertain": F_UNCERTAIN, "Weight: probable": F_PROBABLE,
+                 "Weight: historical": F_HISTORICAL, "Weight: clinical-history section": F_HISTORY_SECTION,
+                 "Weight: impression section": profile.impression_bonus})
+    _header(ri, ["Item", "Value"], [30, 90])
+    for k, v in info.items():
+        ri.append([k, str(v)])
+        _safe_row(ri)
+
     # ---------------- Profile ----------------
     pf = wb.create_sheet("Profile used")
     pf.column_dimensions["A"].width = 120
@@ -147,5 +197,74 @@ def export(results, profile, path, include_text=True):
     for i, line in enumerate(json.dumps(profile.to_dict(), indent=2, ensure_ascii=False).splitlines(), 2):
         pf.cell(row=i, column=1, value=line).font = Font(name="Consolas")
 
+    wb.save(path)
+    return path
+
+
+def _pct(t):
+    p, lo, hi = t
+    return "—" if p != p else f"{p:.1%}  ({lo:.1%}–{hi:.1%})"
+
+
+def export_validation(val, profile, path):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Validation"
+    ws.column_dimensions["A"].width = 26
+    ws.column_dimensions["B"].width = 30
+    ws.column_dimensions["C"].width = 30
+    ws["A1"] = f"Accio v{__version__} — validation of “{profile.name}”"
+    ws["A1"].font = Font(bold=True, size=15, color=NAVY)
+    ws["A2"] = (f"{val['matched']} of {val['labels']} labelled reports matched by {val['key']}.  "
+                "Proportions with Wilson 95 % confidence intervals.")
+    ws.append([])
+    ws.append(["Metric", "Likely = positive", "Likely or Possible = positive"])
+    for c in ws[ws.max_row]:
+        c.fill, c.font = HEAD_FILL, HEAD_FONT
+    st, le = val["strict"], val["lenient"]
+    for k in ("Sensitivity", "Specificity", "PPV", "NPV", "Accuracy"):
+        ws.append([k, _pct(st[k]), _pct(le[k])])
+    for k in ("F1", "Kappa"):
+        ws.append([k if k == "F1" else "Cohen's kappa", f"{st[k]:.3f}", f"{le[k]:.3f}"])
+    for k in ("TP", "FP", "FN", "TN", "N"):
+        ws.append([k, st[k], le[k]])
+
+    cv = wb.create_sheet("Score cut-offs")
+    _header(cv, list(val["curve"][0].keys()) if val["curve"] else ["Score ≥"], [10, 13, 13, 10, 7, 7, 7, 7])
+    for d in val["curve"]:
+        cv.append([round(v, 4) if isinstance(v, float) else v for v in d.values()])
+
+    er = wb.create_sheet("Disagreements")
+    _header(er, ["MRN", "Accession", "Reference", "Accio", "Score", "Concepts found", "Key evidence", "Report"],
+            [16, 16, 11, 11, 8, 40, 70, 90])
+    for r, t in val["errors"]:
+        ev = " | ".join(dict.fromkeys(f"[{h.concept}] {h.sentence} ({h.status})" for h in r.hits if not h.negated))
+        er.append([r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), "Positive" if t else "Negative",
+                   r.classification, r.score, ", ".join(r.found), ev[:MAX_CELL], r.text[:MAX_CELL]])
+        _safe_row(er)
+        for c in er[er.max_row]:
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+    wb.save(path)
+    return path
+
+
+def export_review(sample, path):
+    """Blinded review sheet: the reviewer sees the report, not Accio's answer."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Review"
+    _header(ws, ["Review #", "MRN", "Accession", "Report date", "Report text", "Reviewer label (1 = yes, 0 = no)",
+                 "Reviewer notes"], [9, 16, 16, 13, 100, 16, 40])
+    for i, r in enumerate(sample, 1):
+        ws.append([i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.meta.get("Report date", ""),
+                   r.text[:MAX_CELL], "", ""])
+        _safe_row(ws)
+        for c in ws[ws.max_row]:
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+    key = wb.create_sheet("Accio key (hide)")
+    _header(key, ["Review #", "MRN", "Accession", "Accio classification", "Score"], [9, 16, 16, 18, 8])
+    for i, r in enumerate(sample, 1):
+        key.append([i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.classification, r.score])
+    key.sheet_state = "hidden"
     wb.save(path)
     return path
