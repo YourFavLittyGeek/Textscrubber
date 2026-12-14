@@ -3,6 +3,7 @@ name: Build Windows installer
 on:
   push:
     tags: ["v*"]
+    branches: ["claude/festive-euler-l0h68q"]
   workflow_dispatch:
 
 jobs:
