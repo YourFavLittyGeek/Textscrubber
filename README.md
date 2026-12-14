@@ -13,11 +13,12 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 To share Accio with colleagues who don't have Python, run **`Build_Accio_exe.bat`**. It creates `dist\Accio\Accio.exe`; copy the whole `dist\Accio` folder to their PC.
 
 ## What's new in v1.1
-- Redesigned interface: workflow sidebar (profile → data → output → run) and research-style results
-- **Light / dark mode** — the toggle at the top right is remembered between sessions
-- Summary cards with counts and percentages, plus live filtering of the results table
-- **Methods tab**: auto-generated Methods paragraph for your manuscript, with a copy button
-- Remembers your last profile and input mode
+- **New modern interface**: sidebar navigation, rounded cards, and a 1-2-3 workflow (profile → reports → run)
+- **Light / Dark mode** switch in the sidebar (remembered)
+- **Column mapping screen** for Excel/CSV exports: preview your sheet and choose which column is the **MRN** and the **Report text** (required), plus **Accession number** and **Report date** (optional). Accio guesses these automatically and remembers your choice.
+- The Excel output starts with MRN · Accession · Report date
+- Summary cards, a filter by class, and search by MRN or accession
+- **Methods** page with an auto-written Methods paragraph for manuscripts
 
 ## Using it
 

@@ -14,6 +14,8 @@ def main():
     ap.add_argument("-o", "--output", default="Accio results.xlsx")
     ap.add_argument("--text-col", help="spreadsheet column with report text")
     ap.add_argument("--id-col", help="spreadsheet column with report/patient ID")
+    ap.add_argument("--accession-col")
+    ap.add_argument("--date-col")
     ap.add_argument("--sheet")
     ap.add_argument("--no-text", action="store_true", help="do not copy full report text into Excel")
     a = ap.parse_args()
@@ -25,7 +27,7 @@ def main():
     else:
         if not a.text_col:
             ap.error("--text-col is required for spreadsheets")
-        reports = read_table(src, a.text_col, a.id_col, a.sheet)
+        reports = read_table(src, a.text_col, a.id_col, a.sheet, a.accession_col, a.date_col)
     results = analyze_many(reports, prof)
     export(results, prof, a.output, include_text=not a.no_text)
     counts = {k: sum(r.classification == k for r in results) for k in ("Likely", "Possible", "Unlikely")}

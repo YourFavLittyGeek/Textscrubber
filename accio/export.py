@@ -65,9 +65,12 @@ def export(results, profile, path, include_text=True):
     # ---------------- Results ----------------
     ws = wb.active
     ws.title = "Results"
-    cols = ["Report ID", "Source", "Classification", "Score", "Requirement met",
-            "Concepts found", "Key evidence", "Negated mentions"]
-    widths = [16, 28, 14, 8, 12, 40, 70, 40]
+    meta_keys = [k for k in ("MRN", "Accession", "Report date") if any(k in r.meta for r in results)]
+    first = meta_keys or ["Report ID"]
+    cols = first + ["Source", "Classification", "Score", "Requirement met",
+                    "Concepts found", "Key evidence", "Negated mentions"]
+    widths = [16] * len(first) + [24, 14, 8, 12, 40, 70, 40]
+    cls_col = len(first) + 2
     if include_text:
         cols.append("Report (highlighted)")
         widths.append(90)
@@ -79,20 +82,21 @@ def export(results, profile, path, include_text=True):
             for h in affirmed))
         negated = " | ".join(dict.fromkeys(f"{h.concept}: {h.term}" for h in r.hits if h.negated))
         concepts = ", ".join(f"{k} ({v:+g})" for k, v in sorted(r.found.items(), key=lambda kv: -kv[1]))
-        row = [r.report_id, r.source, r.classification, r.score,
+        ids = [r.meta.get(k, "") for k in meta_keys] if meta_keys else [r.report_id]
+        row = ids + [r.source, r.classification, r.score,
                "Yes" if r.requirement_met else "No", concepts, evidence[:MAX_CELL], negated[:MAX_CELL]]
         ws.append(row)
         rown = ws.max_row
         if include_text:
             ws.cell(row=rown, column=len(cols)).value = _highlighted(r.text, r.hits)
-        ws.cell(row=rown, column=3).fill = FILLS.get(r.classification)
+        ws.cell(row=rown, column=cls_col).fill = FILLS.get(r.classification)
         for c in range(1, len(cols) + 1):
-            ws.cell(row=rown, column=c).alignment = Alignment(vertical="top", wrap_text=c >= 6)
+            ws.cell(row=rown, column=c).alignment = Alignment(vertical="top", wrap_text=c >= cls_col + 3)
     ws.auto_filter.ref = ws.dimensions
 
     # ---------------- Evidence ----------------
     ev = wb.create_sheet("Evidence")
-    _header(ev, ["Report ID", "Concept", "Matched text", "Status", "Section", "Points", "Sentence"],
+    _header(ev, ["Report ID / MRN", "Concept", "Matched text", "Status", "Section", "Points", "Sentence"],
             [16, 22, 24, 18, 12, 8, 100])
     for r in results:
         for h in r.hits:

@@ -183,6 +183,7 @@ class Result:
     requirement_met: bool
     found: dict[str, float]          # concept -> contribution
     hits: list[Hit]
+    meta: dict = field(default_factory=dict)   # MRN, Accession, Report date ...
 
 
 def _sections(text: str):
@@ -231,7 +232,7 @@ def _context(sentence: str, rel_start: int, rel_end: int):
     return negated, uncertain, historical
 
 
-def analyze(text: str, profile: Profile, report_id: str = "", source: str = "") -> Result:
+def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", meta: dict | None = None) -> Result:
     text = text or ""
     sections = _sections(text)
 
@@ -296,15 +297,16 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "") 
         cls = "Possible"
     else:
         cls = "Unlikely"
-    return Result(report_id, source, text, score, cls, req, found, hits)
+    return Result(report_id, source, text, score, cls, req, found, hits, dict(meta or {}))
 
 
 def analyze_many(reports, profile: Profile, progress=None):
-    """reports: iterable of (id, source, text). progress(i, n) optional."""
+    """reports: iterable of (id, source, text[, meta]). progress(i, n) optional."""
     reports = list(reports)
     out = []
-    for i, (rid, src, txt) in enumerate(reports, 1):
-        out.append(analyze(txt, profile, rid, src))
+    for i, rep in enumerate(reports, 1):
+        rid, src, txt = rep[:3]
+        out.append(analyze(txt, profile, rid, src, rep[3] if len(rep) > 3 else None))
         if progress:
             progress(i, len(reports))
     return out

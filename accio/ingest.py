@@ -97,18 +97,71 @@ def _table_rows(path: Path, sheet=None, limit=None):
     return rows
 
 
-def read_table(path: str | Path, text_col: str, id_col: str | None = None, sheet: str | None = None):
-    """Yield (id, source, text) from a spreadsheet, one report per row."""
+def _fmt(v):
+    from datetime import date, datetime
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M") if (v.hour or v.minute) else v.strftime("%Y-%m-%d")
+    if isinstance(v, date):
+        return v.strftime("%Y-%m-%d")
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return "" if v is None else str(v).strip()
+
+
+def table_preview(path, sheet=None, n=8):
+    """Return (header, first n data rows) for the column-mapping screen."""
+    rows = _table_rows(Path(path), sheet, limit=n + 1)
+    if not rows:
+        return [], []
+    header = [str(c) if c is not None else f"Column {i+1}" for i, c in enumerate(rows[0])]
+    data = [[_fmt(r[i]) if i < len(r) else "" for i in range(len(header))] for r in rows[1:]]
+    return header, data
+
+
+def guess_mapping(header, data):
+    """Guess which column is MRN / report text / accession / date."""
+    low = [h.lower() for h in header]
+
+    def find(keys, exclude=()):
+        for i, h in enumerate(low):
+            if any(k in h for k in keys) and i not in exclude:
+                return i
+        return None
+
+    m = {}
+    text_i = find(("report text", "report_text", "narrative", "findings", "impression", "result text", "report"))
+    if text_i is None and data:  # longest average content
+        lens = [sum(len(r[i]) for r in data) for i in range(len(header))]
+        text_i = max(range(len(header)), key=lambda i: lens[i])
+    m["Report text"] = text_i
+    m["MRN"] = find(("mrn", "medical record", "patient id", "patientid", "patient_id", "hospital number",
+                     "patient number", "pid"), {text_i})
+    m["Accession"] = find(("accession", "acc no", "acc_no", "acc#", "acc. no", "study id"), {text_i, m["MRN"]})
+    m["Report date"] = find(("date", "time", "performed", "signed"), {text_i, m["MRN"], m["Accession"]})
+    return {k: header[v] for k, v in m.items() if v is not None}
+
+
+def read_table(path, text_col, id_col=None, sheet=None, accession_col=None, date_col=None):
+    """Yield (id, source, text, meta) from a spreadsheet, one report per row."""
     path = Path(path)
     rows = _table_rows(path, sheet)
     if not rows:
         return
     header = [str(c) if c is not None else f"Column {i+1}" for i, c in enumerate(rows[0])]
-    ti = header.index(text_col)
-    ii = header.index(id_col) if id_col and id_col in header else None
+    idx = {name: (header.index(col) if col and col in header else None)
+           for name, col in (("text", text_col), ("MRN", id_col), ("Accession", accession_col),
+                             ("Report date", date_col))}
+    ti = idx["text"]
+    if ti is None:
+        raise ValueError(f"Column '{text_col}' not found in the spreadsheet.")
+
+    def cell(r, i):
+        return _fmt(r[i]) if i is not None and i < len(r) else ""
+
     for n, r in enumerate(rows[1:], start=2):
         text = r[ti] if ti < len(r) else None
         if text is None or str(text).strip() == "":
             continue
-        rid = r[ii] if ii is not None and ii < len(r) and r[ii] is not None else f"row {n}"
-        yield str(rid), f"{path.name} row {n}", str(text)
+        meta = {k: cell(r, idx[k]) for k in ("MRN", "Accession", "Report date") if idx[k] is not None}
+        rid = meta.get("MRN") or f"row {n}"
+        yield rid, f"{path.name} row {n}", str(text), meta
