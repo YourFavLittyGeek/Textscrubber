@@ -8,8 +8,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 
 1. Install **Python 3.10 or newer** from <https://www.python.org/downloads/>. During setup, tick **"Add python.exe to PATH"**.
 2. Download this project and unzip it (GitHub: *Code → Download ZIP*).
-3. Double-click **`Accio_Setup.bat`**. Do this once; it installs what Accio needs.
-4. Double-click **`Accio.bat`** whenever you want to use Accio.
+3. Double-click **`Accio.bat`**. The first time, it sets itself up **offline** from the bundled `wheels` folder, so no internet is needed. This works on hospital networks that block pypi.org.
 
 To share Accio with colleagues who don't have Python, run **`Build_Accio_exe.bat`**. It creates `dist\Accio\Accio.exe`; copy the whole `dist\Accio` folder to their PC.
 

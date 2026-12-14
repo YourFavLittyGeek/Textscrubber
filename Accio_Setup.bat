@@ -1,21 +1,35 @@
 @echo off
-title Accio - first-time setup
+title Accio - setup
 cd /d "%~dp0"
-echo Setting up Accio...
+echo.
+echo  ==== Accio setup ====
+echo.
 where py >nul 2>nul
 if %errorlevel%==0 (set PY=py -3) else (set PY=python)
 %PY% --version >nul 2>nul
 if errorlevel 1 (
-  echo.
-  echo Python is not installed. Install Python 3.10+ from https://www.python.org/downloads/
-  echo IMPORTANT: tick "Add python.exe to PATH" during install, then run this file again.
+  echo  Python is not installed.
+  echo  Install Python 3.10+ from https://www.python.org/downloads/
+  echo  and tick "Add python.exe to PATH" during install, then run this file again.
   pause
   exit /b 1
 )
-%PY% -m venv .venv
-call .venv\Scripts\activate.bat
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+if not exist .venv\Scripts\python.exe (
+  echo  Creating private Python environment...
+  %PY% -m venv .venv
+)
+echo  Installing components from the local "wheels" folder (no internet needed)...
+.venv\Scripts\python.exe -m pip install --no-index --find-links wheels -r requirements.txt --disable-pip-version-check
+if errorlevel 1 (
+  echo.
+  echo  Offline install failed - trying the internet instead...
+  .venv\Scripts\python.exe -m pip install --timeout 60 --retries 10 -r requirements.txt --disable-pip-version-check
+  if errorlevel 1 (
+    echo.
+    echo  Setup could not finish. Please send a screenshot of this window.
+    pause
+    exit /b 1
+  )
+)
 echo.
-echo Setup complete. Double-click "Accio.bat" to start.
-pause
+echo  Setup complete. Starting Accio...

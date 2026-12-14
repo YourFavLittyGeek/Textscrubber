@@ -8,12 +8,23 @@ DOC_EXT = {".txt", ".text", ".rtf", ".docx", ".pdf"}
 TABLE_EXT = {".xlsx", ".xlsm", ".csv"}
 
 
+def read_docx(path: Path) -> str:
+    """Read a Word .docx with the standard library only (no extra packages)."""
+    import html
+    import re
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "ignore")
+    xml = re.sub(r"</w:p>", "\n", xml)
+    xml = re.sub(r"<w:tab/>", "\t", xml)
+    xml = re.sub(r"<w:br/>", "\n", xml)
+    return html.unescape(re.sub(r"<[^>]+>", "", xml))
+
+
 def read_text_file(path: Path) -> str:
     ext = path.suffix.lower()
     if ext == ".docx":
-        import docx  # python-docx
-        d = docx.Document(str(path))
-        return "\n".join(p.text for p in d.paragraphs)
+        return read_docx(path)
     if ext == ".pdf":
         from pypdf import PdfReader
         return "\n".join((pg.extract_text() or "") for pg in PdfReader(str(path)).pages)
