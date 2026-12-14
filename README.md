@@ -1,4 +1,8 @@
-# ✦ Accio v1.1
+# Accio v1.1
+
+<img src="assets/accio_256.png" width="96" alt="Accio icon">
+
+*Developed by Selim Tarabeah, MBBCh*
 
 *Summon the reports you're looking for.*
 
@@ -7,10 +11,16 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 1. Install **Python 3.10 or newer** from <https://www.python.org/downloads/>. During setup, tick **"Add python.exe to PATH"**.
-2. Download this project and unzip it (GitHub: *Code → Download ZIP*).
-3. Double-click **`Accio.bat`**. The first time, it sets itself up **offline** from the bundled `wheels` folder, so no internet is needed. This works on hospital networks that block pypi.org.
+2. Download this project and unzip it.
+3. Double-click **`Install_Accio.bat`**. It:
+   - copies Accio to `%LOCALAPPDATA%\Programs\Accio` (no administrator rights needed),
+   - installs its components **offline** from the bundled `wheels` folder,
+   - creates **Accio** shortcuts, with the Accio icon, on the **Desktop** and in the **Start Menu**.
+4. From then on, open Accio from the Desktop icon or the Start Menu. To keep it on the taskbar, right-click the Start Menu entry and choose **Pin to taskbar**.
 
-To share Accio with colleagues who don't have Python, run **`Build_Accio_exe.bat`**. It creates `dist\Accio\Accio.exe`; copy the whole `dist\Accio` folder to their PC.
+**Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
+**Uninstalling:** Start Menu → *Uninstall Accio*.
+**Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
 ## What's new in v1.1
 - **Interface uses the Percival design system**: same colour tokens, sidebar, header bar, cards, segmented controls, stat tiles and pills; dark mode by default

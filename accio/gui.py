@@ -96,6 +96,39 @@ def data_dir() -> Path:
     return d
 
 
+def asset(*parts) -> Path:
+    return Path(getattr(sys, "_MEIPASS", app_dir())) / "assets" / Path(*parts)
+
+
+_IMG_CACHE: dict = {}
+
+
+def icon_image(name, state="", hi=False):
+    """Line icon as a Tk PhotoImage for the current appearance mode."""
+    mode = "dark" if ctk.get_appearance_mode() == "Dark" else "light"
+    key = f"{name}_{mode}{'_on' if state == 'on' else ''}{'@2x' if hi else ''}"
+    if key not in _IMG_CACHE:
+        f = asset("icons", key + ".png")
+        _IMG_CACHE[key] = tk.PhotoImage(file=str(f)) if f.exists() else None
+    return _IMG_CACHE[key]
+
+
+def set_window_icon(win):
+    """App icon on the title bar and the Windows taskbar (CTk resets it after ~200 ms)."""
+    def _apply():
+        try:
+            if sys.platform.startswith("win") and asset("accio.ico").exists():
+                win.iconbitmap(str(asset("accio.ico")))
+            else:
+                img = tk.PhotoImage(file=str(asset("accio_256.png")))
+                win.iconphoto(True, img)
+                win._accio_icon = img
+        except Exception:
+            pass
+    _apply()
+    win.after(300, _apply)
+
+
 def profiles_dir() -> Path:
     d = data_dir() / "profiles"
     d.mkdir(parents=True, exist_ok=True)
@@ -356,6 +389,7 @@ def methods_text(prof: Profile) -> str:
 
 
 def modal(win: ctk.CTkToplevel, master):
+    set_window_icon(win)
     win.transient(master)
     win.after(150, lambda: (win.lift(), win.focus_force(), win.grab_set()))
 
@@ -650,14 +684,16 @@ class ProfileEditor(ctk.CTkToplevel):
 # Main window
 # --------------------------------------------------------------------------- #
 class AccioApp(ctk.CTk):
-    PAGES = (("Analyze", "▦", "Analyze reports", "Choose a search profile, load your reports and run."),
-             ("Single report", "▤", "Single report", "Paste one report to test and fine-tune the active profile."),
-             ("Methods", "¶", "Methods", "Auto-generated description of the active profile, ready to adapt."))
+    PAGES = (("Analyze", "analyze", "Analyze reports", "Choose a search profile, load your reports and run."),
+             ("Single report", "report", "Single report", "Paste one report to test and fine-tune the active profile."),
+             ("Methods", "methods", "Methods", "Auto-generated description of the active profile, ready to adapt."))
 
     def __init__(self):
         self.settings = load_settings()
         ctk.set_appearance_mode(self.settings.get("theme", "dark"))
         super().__init__(fg_color=BG)
+        set_window_icon(self)
+        self.hi = self._get_window_scaling() >= 1.5
         self.title("Accio")
         self.geometry("1360x860")
         self.minsize(1120, 720)
@@ -702,8 +738,12 @@ class AccioApp(ctk.CTk):
         sb.pack_propagate(False)
         brand = ctk.CTkFrame(sb, fg_color="transparent")
         brand.pack(fill="x", padx=18, pady=(18, 16))
-        ctk.CTkLabel(brand, text="✦", width=30, height=30, corner_radius=8, fg_color=ACCENT, text_color="#FFFFFF",
-                     font=F(15, "bold")).pack(side="left")
+        try:
+            self._logo = tk.PhotoImage(file=str(asset("accio_64.png" if self.hi else "accio_32.png")))
+            ctk.CTkLabel(brand, text="", image=self._logo, width=32, height=32).pack(side="left")
+        except Exception:
+            ctk.CTkLabel(brand, text="✦", width=30, height=30, corner_radius=8, fg_color=ACCENT,
+                         text_color="#FFFFFF", font=F(15, "bold")).pack(side="left")
         ctk.CTkLabel(brand, text="Accio", font=F(17, "bold"), text_color=TEXT).pack(side="left", padx=10)
         ctk.CTkLabel(brand, text=f"v{SHORT_VERSION}", font=F(11), text_color=MUTED).pack(side="left", pady=(3, 0))
 
@@ -711,7 +751,7 @@ class AccioApp(ctk.CTk):
                                                                                          pady=(4, 4))
         self.nav = {}
         for name, icon, _t1, _t2 in self.PAGES:
-            b = ctk.CTkButton(sb, text=f"{icon}    {name}", anchor="w", height=36, corner_radius=8,
+            b = ctk.CTkButton(sb, text=f"  {name}", anchor="w", height=36, corner_radius=8, compound="left",
                               fg_color="transparent", hover_color=CARD2, text_color=INK2, font=F(14),
                               command=lambda n=name: self.show_page(n))
             b.pack(fill="x", padx=10, pady=1)
@@ -727,11 +767,21 @@ class AccioApp(ctk.CTk):
         ctk.CTkLabel(foot, text="Local · offline", font=F(12, "bold"), text_color=INK2, anchor="w").pack(fill="x", padx=8)
         ctk.CTkLabel(foot, text="Nothing leaves this PC.", font=F(12), text_color=MUTED,
                      anchor="w").pack(fill="x", padx=8)
+        hline(foot, pady=(12, 8))
+        ctk.CTkLabel(foot, text="Developed by", font=ctk.CTkFont(family=FONT, size=10, slant="italic"),
+                     text_color=MUTED, anchor="w", height=14).pack(fill="x", padx=8)
+        ctk.CTkLabel(foot, text="Selim Tarabeah, MBBCh", font=ctk.CTkFont(family=FONT, size=11, slant="italic"),
+                     text_color=INK2, anchor="w", height=16).pack(fill="x", padx=8)
 
     def show_page(self, name):
+        self.current_page = name
         self.pages[name].tkraise()
+        icons = {n: ic for n, ic, _a, _b in self.PAGES}
         for n, b in self.nav.items():
             on = n == name
+            img = icon_image(icons[n], "on" if on else "", self.hi)
+            if img is not None:
+                b.configure(image=img)
             b.configure(fg_color=NAV_ACTIVE if on else "transparent", text_color=TEXT if on else INK2,
                         hover_color=NAV_ACTIVE if on else CARD2, font=F(14, "bold" if on else "normal"))
 
@@ -740,7 +790,7 @@ class AccioApp(ctk.CTk):
         self.theme_seg.set("☾  Dark" if mode == "dark" else "☀  Light")
         ctk.set_appearance_mode(mode)
         save_settings(theme=mode)
-        self.after(50, lambda: style_ttk(self))
+        self.after(50, lambda: (style_ttk(self), self.show_page(getattr(self, "current_page", "Analyze"))))
 
     # ------------------------------------------------------------ analyze page
     def _page_analyze(self, page, hdr):
@@ -1166,6 +1216,7 @@ class AccioApp(ctk.CTk):
             return
         r = self.results[int(sel[0])]
         win = ctk.CTkToplevel(self, fg_color=BG)
+        set_window_icon(win)
         win.title(f"{APP_NAME} – {r.meta.get('MRN', r.report_id)}")
         win.geometry("960x760")
         head = ctk.CTkFrame(win, fg_color="transparent")
@@ -1201,7 +1252,7 @@ def main():
     if sys.platform.startswith("win"):
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Accio.ClinicalText.1")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SelimTarabeah.Accio.1")
         except Exception:
             pass
     ctk.set_default_color_theme("blue")
