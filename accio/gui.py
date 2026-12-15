@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import queue
+import re
 import threading
 import traceback
 from datetime import datetime
@@ -20,13 +21,15 @@ from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Pr
 from .export import export, export_review, export_validation
 from .research import inter_rater, learn_weights, parse_label, review_sample, sha256_file, validate
 from .project import AUTOSAVE_NAME, load_project, save_project
-from .ingest import guess_mapping, read_folder, read_table, sheet_names, table_preview
+from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
+                     read_folder, read_table, sheet_names, split_header)
 
 SHORT_VERSION = ".".join(__version__.split(".")[:2])
 APP_NAME = f"Accio v{SHORT_VERSION}"
 CLASSES = ("Likely", "Possible", "Unlikely")
 ROLES = [("MRN", "MRN", True), ("Report text", "Report text", True),
-         ("Accession", "Accession number", False), ("Report date", "Report date", False)]
+         ("Accession", "Accession number", False), ("Report date", "Report date", False),
+         ("Exam", "Exam / study name", False)]
 NONE = "— not used —"
 
 # --------------------------------------------------------------------------- #
@@ -412,6 +415,17 @@ def methods_text(prof: Profile) -> str:
     )
 
 
+def describe_filters(f) -> str:
+    if not f:
+        return ""
+    parts = []
+    if f.get("date_from") or f.get("date_to"):
+        parts.append(f"dated {f.get('date_from') or '…'} to {f.get('date_to') or '…'}")
+    if f.get("exam_contains"):
+        parts.append(f"exam contains {f['exam_contains']}")
+    return "; ".join(parts)
+
+
 def modal(win: ctk.CTkToplevel, master):
     set_window_icon(win)
     win.transient(master)
@@ -422,114 +436,327 @@ def modal(win: ctk.CTkToplevel, master):
 # Column mapping screen
 # --------------------------------------------------------------------------- #
 class ColumnMapper(ctk.CTkToplevel):
+    """Spreadsheet preview with the real column names. Each column is a card (name, how full it is, what it
+    looks like, example values) with a role dropdown and two checkboxes; below is a grid of the first 50 rows
+    (click a column name to choose its role, double-click a cell to read it all). The sheet is read on a
+    background thread so the window never freezes."""
+    PREVIEW_ROWS = 50
+
     def __init__(self, master, path, sheet, initial, on_done):
         super().__init__(master, fg_color=BG)
         self.title(f"{APP_NAME} – Map spreadsheet columns")
-        self.geometry("1100x720")
-        self.minsize(900, 600)
-        self.path, self.on_done = path, on_done
-        self.vars = {key: tk.StringVar(value=NONE) for key, _, _ in ROLES}
+        self.geometry("1240x860")
+        self.minsize(980, 680)
+        self.path, self.on_done, self.initial = path, on_done, dict(initial or {})
+        self.raw, self.header, self.data = [], [], []
+        self.role, self.also, self.keep, self.cards = {}, set(), set(), {}
+        self.tree, self._job, self._first = None, None, True
+        self.role_label = {k: lbl for k, lbl, _ in ROLES}
+        self.label_role = {lbl: k for k, lbl, _ in ROLES}
 
         head = ctk.CTkFrame(self, fg_color="transparent")
-        head.pack(fill="x", padx=24, pady=(20, 6))
+        head.pack(fill="x", padx=24, pady=(18, 4))
         ctk.CTkLabel(head, text="Map your columns", font=F(19, "bold"), text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(head, text=f"{Path(path).name}  ·  tell Accio what each column contains. "
-                                "MRN and Report text are required.", font=F(13), text_color=MUTED).pack(anchor="w")
-
+        ctk.CTkLabel(head, text=f"{Path(path).name}  ·  choose what each column holds. MRN and Report text are "
+                                "required; tick extra columns to search them too or to keep them in the export.",
+                     font=F(13), text_color=MUTED).pack(anchor="w")
+        bar = ctk.CTkFrame(head, fg_color="transparent")
+        bar.pack(fill="x", pady=(10, 0))
         sheets = sheet_names(path)
         self.sheet = tk.StringVar(value=sheet or (sheets[0] if sheets else ""))
         if len(sheets) > 1:
-            row = ctk.CTkFrame(head, fg_color="transparent")
-            row.pack(anchor="w", pady=(10, 0))
-            ctk.CTkLabel(row, text="Sheet", font=F(12), text_color=MUTED).pack(side="left", padx=(0, 8))
-            option_menu(row, sheets, self.sheet, lambda _: self._load(None), width=220).pack(side="left")
-
-        roles = card(self)
-        roles.pack(fill="x", padx=24, pady=10)
-        grid = ctk.CTkFrame(roles, fg_color="transparent")
-        grid.pack(fill="x", padx=18, pady=16)
-        self.menus, self.samples = {}, {}
-        for i, (key, label, req) in enumerate(ROLES):
-            c = (i % 2) * 3
-            r = i // 2
-            ctk.CTkLabel(grid, text=label + ("  *" if req else "  (optional)"), font=F(13, "bold" if req else "normal"),
-                         text_color=TEXT if req else MUTED, anchor="w", width=190).grid(row=r * 2, column=c, sticky="w",
-                                                                                     pady=(6, 0))
-            m = option_menu(grid, [NONE], self.vars[key], lambda _v, k=key: self._changed(), width=240)
-            m.grid(row=r * 2, column=c + 1, sticky="w", padx=(0, 30), pady=(6, 0))
-            self.menus[key] = m
-            s = ctk.CTkLabel(grid, text="", font=F(11), text_color=MUTED, anchor="w", width=420)
-            s.grid(row=r * 2 + 1, column=c, columnspan=2, sticky="w", pady=(0, 4))
-            self.samples[key] = s
-
-        prev = card(self)
-        prev.pack(fill="both", expand=True, padx=24)
-        ctk.CTkLabel(prev, text="Preview (first rows)", font=F(13, "bold"), text_color=TEXT).pack(
-            anchor="w", padx=18, pady=(14, 6))
-        self.prev_holder = ctk.CTkFrame(prev, fg_color="transparent")
-        self.prev_holder.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        self.tree = None
+            ctk.CTkLabel(bar, text="Sheet", font=F(12), text_color=MUTED).pack(side="left", padx=(0, 8))
+            option_menu(bar, sheets, self.sheet, lambda _: self._read(), width=200).pack(side="left", padx=(0, 18))
+        ctk.CTkLabel(bar, text="Column names are on row", font=F(12), text_color=MUTED).pack(side="left", padx=(0, 8))
+        self.hrow = tk.StringVar(value="1")
+        option_menu(bar, ["none"] + [str(i) for i in range(1, 11)], self.hrow, lambda _: self._apply(),
+                    width=80).pack(side="left")
+        self.find = entry(bar, width=220, placeholder_text="Find a column…")
+        self.find.pack(side="right")
+        self.find.bind("<KeyRelease>", lambda _e: self._filter_cols())
+        self.loading = ctk.CTkLabel(bar, text="", font=F(12), text_color=MUTED)
+        self.loading.pack(side="left", padx=18)
 
         bot = ctk.CTkFrame(self, fg_color="transparent")
-        bot.pack(fill="x", padx=24, pady=16)
+        bot.pack(fill="x", side="bottom", padx=24, pady=(8, 16))
         accent_button(bot, "Use these columns", self._ok, width=200).pack(side="right")
         ghost_button(bot, "Cancel", self.destroy, width=100).pack(side="right", padx=10)
-        self.err = ctk.CTkLabel(bot, text="", text_color=("#B91C1C", "#F87171"), font=F(12))
-        self.err.pack(side="left")
+        self.err = ctk.CTkLabel(bot, text="", text_color=("#B91C1C", "#F87171"), font=F(12), justify="left",
+                                anchor="w")
+        self.err.pack(side="left", fill="x", expand=True)
 
-        self._load(initial)
+        flt = card(self)
+        flt.pack(fill="x", side="bottom", padx=24, pady=(6, 0))
+        fr = ctk.CTkFrame(flt, fg_color="transparent")
+        fr.pack(fill="x", padx=18, pady=10)
+        ctk.CTkLabel(fr, text="Only include  (optional)", font=F(13, "bold"), text_color=TEXT).pack(side="left")
+        f0 = self.initial.get("Filters", {})
+        ctk.CTkLabel(fr, text="reports dated from", font=F(12), text_color=MUTED).pack(side="left", padx=(16, 6))
+        self.e_from = entry(fr, width=110, placeholder_text="2020-01-01")
+        self.e_from.pack(side="left")
+        ctk.CTkLabel(fr, text="to", font=F(12), text_color=MUTED).pack(side="left", padx=6)
+        self.e_to = entry(fr, width=110, placeholder_text="2025-12-31")
+        self.e_to.pack(side="left")
+        ctk.CTkLabel(fr, text="exam name contains", font=F(12), text_color=MUTED).pack(side="left", padx=(16, 6))
+        self.e_exam = entry(fr, width=220, placeholder_text="MRI brain, MR head")
+        self.e_exam.pack(side="left")
+        for e, k in ((self.e_from, "date_from"), (self.e_to, "date_to"), (self.e_exam, "exam_contains")):
+            if f0.get(k):
+                e.insert(0, f0[k])
+        self.f_hint = ctk.CTkLabel(flt, text="", font=F(11), text_color=MUTED, anchor="w")
+        self.f_hint.pack(fill="x", padx=18, pady=(0, 8))
+
+        self.warn = ctk.CTkLabel(self, text="", font=F(12), text_color=_t("warn"), justify="left", anchor="w")
+        self.warn.pack(fill="x", side="bottom", padx=28)
+
+        self.strip = ctk.CTkScrollableFrame(self, orientation="horizontal", height=300, fg_color="transparent")
+        self.strip.pack(fill="x", padx=18, pady=(8, 4))
+
+        prev = card(self)
+        prev.pack(fill="both", expand=True, padx=24, pady=(4, 0))
+        ctk.CTkLabel(prev, text=f"Sheet preview — first {self.PREVIEW_ROWS} rows.  Click a column name to choose "
+                                "its role · double-click a cell to read it in full.", font=F(12),
+                     text_color=MUTED).pack(anchor="w", padx=18, pady=(10, 4))
+        self.prev_holder = ctk.CTkFrame(prev, fg_color="transparent")
+        self.prev_holder.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+
+        self._read()
         style_ttk(self)
         modal(self, master)
 
-    def _load(self, initial):
-        try:
-            self.header, self.data = table_preview(self.path, self.sheet.get() or None, n=8)
-        except Exception as e:
-            messagebox.showerror(APP_NAME, f"Could not read spreadsheet:\n{e}", parent=self)
+    # ------------------------------------------------------------ loading (background thread)
+    def _read(self):
+        self.loading.configure(text="Reading the sheet…")
+        box = {}
+
+        def work():
+            try:
+                box["rows"] = preview_rows(self.path, self.sheet.get() or None, n=self.PREVIEW_ROWS + 11)
+            except Exception as e:   # noqa: BLE001 - shown to the user
+                box["error"] = e
+        threading.Thread(target=work, daemon=True).start()
+        self._wait(box)
+
+    def _wait(self, box):
+        if not self.winfo_exists():
             return
-        guess = guess_mapping(self.header, self.data)
-        if initial and all(v in self.header for v in initial.values()):
-            guess = initial
-        for key, _, req in ROLES:
-            self.menus[key].configure(values=([] if req else [NONE]) + self.header)
-            self.vars[key].set(guess.get(key, NONE if not req else (self.header[0] if self.header else NONE)))
+        if not box:
+            self.after(80, self._wait, box)
+            return
+        self.loading.configure(text="")
+        if "error" in box:
+            messagebox.showerror(APP_NAME, f"Could not read spreadsheet:\n{box['error']}", parent=self)
+            return
+        self.raw = box["rows"]
+        hr = self.initial.get("Header row") if self._first and "Header row" in self.initial else None
+        if hr is None:
+            hr = detect_header_row(self.raw) if self.raw else 1
+        self.hrow.set(str(hr) if hr else "none")
+        self._apply()
+
+    def _header_row(self):
+        v = self.hrow.get()
+        return int(v) if v.isdigit() else 0
+
+    def _apply(self):
+        self.header, data = split_header(self.raw, self._header_row())
+        self.data = data[:self.PREVIEW_ROWS]
+        remembered = load_settings().get("mapping_memory", {}).get(self._signature())
+        init = self.initial if self._first else {}
+        if remembered:
+            guess = remembered
+        elif init and all(init.get(k) in self.header for k in ("MRN", "Report text")):
+            guess = init
+        else:
+            guess = guess_mapping(self.header, self.data)
+        self._first = False
+        self.role = {v: k for k, v in guess.items() if k in self.role_label and v in self.header}
+        self.also = {h for h in guess.get("Also search", []) if h in self.header}
+        self.keep = {h for h in guess.get("Keep", []) if h in self.header}
+        self._build_cards()
+        self._build_tree()
+        self._refresh()
+
+    def _signature(self):
+        return "|".join(self.header)[:3000]
+
+    # ------------------------------------------------------------ column cards
+    def _build_cards(self):
+        for w in self.strip.winfo_children():
+            w.destroy()
+        self.cards = {}
+        options = [NONE] + [lbl for _k, lbl, _r in ROLES]
+        for i, h in enumerate(self.header):
+            vals = [r[i] for r in self.data]
+            st = column_stats(vals)
+            c = ctk.CTkFrame(self.strip, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER,
+                             width=232, height=286)
+            c.pack(side="left", padx=6, pady=4)
+            c.pack_propagate(False)
+            ctk.CTkLabel(c, text=f"Column {col_letter(i)}", font=F(10), text_color=MUTED).pack(
+                anchor="w", padx=12, pady=(8, 0))
+            ctk.CTkLabel(c, text=h if len(h) <= 60 else h[:58] + "…", font=F(13, "bold"), text_color=TEXT,
+                         wraplength=206, justify="left", anchor="w").pack(fill="x", padx=12)
+            ctk.CTkLabel(c, text=f"{st['fill']:.0%} filled · {st['kind']}"
+                                 + (f" · ~{st['avg_len']:.0f} chars" if st["kind"] == "long text" else ""),
+                         font=F(11), text_color=MUTED, anchor="w").pack(fill="x", padx=12)
+            var = tk.StringVar(value=NONE)
+            menu = option_menu(c, options, var, lambda v, h=h: self._set_role(h, self.label_role.get(v)),
+                               width=206)
+            menu.pack(padx=12, pady=(6, 4))
+            also_v, keep_v = tk.BooleanVar(), tk.BooleanVar()
+            also = ctk.CTkCheckBox(c, text="Also search this text", variable=also_v, font=F(11), text_color=TEXT,
+                                   checkbox_width=16, checkbox_height=16, fg_color=ACCENT,
+                                   command=lambda h=h, v=also_v: self._toggle(self.also, h, v.get()))
+            also.pack(anchor="w", padx=12, pady=1)
+            keep = ctk.CTkCheckBox(c, text="Keep in export", variable=keep_v, font=F(11), text_color=TEXT,
+                                   checkbox_width=16, checkbox_height=16, fg_color=ACCENT,
+                                   command=lambda h=h, v=keep_v: self._toggle(self.keep, h, v.get()))
+            keep.pack(anchor="w", padx=12, pady=1)
+            sample = [v.replace("\n", " ") for v in vals if v][:5]
+            ctk.CTkLabel(c, text="\n".join("• " + (s if len(s) <= 30 else s[:29] + "…") for s in sample)
+                         or "(empty in the first rows)", font=F(11), text_color=INK2, justify="left",
+                         anchor="nw").pack(fill="both", expand=True, padx=12, pady=(4, 8))
+            self.cards[h] = dict(frame=c, var=var, also=also, also_v=also_v, keep=keep, keep_v=keep_v)
+
+    def _filter_cols(self):
+        q = self.find.get().strip().lower()
+        shown = [h for h in self.header if q in h.lower()] if q else list(self.header)
+        for h, cd in self.cards.items():
+            cd["frame"].pack_forget()
+        for h in shown:
+            self.cards[h]["frame"].pack(side="left", padx=6, pady=4)
+        if self.tree is not None and shown:
+            self.tree.configure(displaycolumns=[self.header.index(h) for h in shown])
+
+    # ------------------------------------------------------------ preview grid
+    def _build_tree(self):
         if self.tree is not None:
             self.tree.master.destroy()
-        frame, self.tree = make_tree(self.prev_holder, self.header, [max(110, min(360, 9 * len(h) + 40))
-                                                                   for h in self.header], height=8)
+        ids = [f"c{i}" for i in range(len(self.header))]
+        widths = []
+        for i, h in enumerate(self.header):
+            longest = max([len(h) + 12] + [min(len(r[i]), 60) for r in self.data[:20]])
+            widths.append(max(120, min(380, 8 * longest)))
+        frame, self.tree = make_tree(self.prev_holder, ids, widths, height=9)
         frame.pack(fill="both", expand=True)
-        for i, row in enumerate(self.data):
-            self.tree.insert("", "end", values=[v.replace("\n", " ")[:200] for v in row])
+        for i, h in enumerate(self.header):
+            self.tree.heading(ids[i], text=h, command=lambda h=h: self._heading_menu(h))
+            self.tree.column(ids[i], stretch=False)
+        for row in self.data:
+            self.tree.insert("", "end", values=[v.replace("\n", " ")[:300] for v in row])
+        self.tree.bind("<Double-1>", self._show_cell)
         style_ttk(self)
-        self._changed()
 
-    def _changed(self):
-        role_of = {}
-        for key, label, _ in ROLES:
-            v = self.vars[key].get()
-            if v in self.header:
-                role_of.setdefault(v, []).append(label)
-                i = self.header.index(v)
-                sample = next((r[i] for r in self.data if r[i]), "")
-                sample = sample.replace("\n", " ")
-                self.samples[key].configure(text=f"e.g.  {sample[:70]}{'…' if len(sample) > 70 else ''}")
-            else:
-                self.samples[key].configure(text="")
-        for h in self.header:
-            txt = f"{h}  ▸ {', '.join(role_of[h]).upper()}" if h in role_of else h
-            self.tree.heading(h, text=txt)
-            self.tree.column(h, width=max(self.tree.column(h, "width"), 8 * len(txt) + 30))
-        dup = [h for h, r in role_of.items() if len(r) > 1]
-        self.err.configure(text=f"“{dup[0]}” is used for more than one role." if dup else "")
+    def _heading_menu(self, h):
+        m = tk.Menu(self, tearoff=0)
+        cur = self.role.get(h)
+        for k, lbl, _r in ROLES:
+            m.add_command(label=("✓  " if cur == k else "     ") + lbl, command=lambda k=k: self._set_role(h, k))
+        m.add_command(label=("✓  " if cur is None else "     ") + "Not used", command=lambda: self._set_role(h, None))
+        m.add_separator()
+        m.add_command(label=("☑  " if h in self.also else "☐  ") + "Also search this text",
+                      command=lambda: self._toggle(self.also, h, h not in self.also))
+        m.add_command(label=("☑  " if h in self.keep else "☐  ") + "Keep in export",
+                      command=lambda: self._toggle(self.keep, h, h not in self.keep))
+        try:
+            m.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        finally:
+            m.grab_release()
+
+    def _show_cell(self, ev):
+        item, c = self.tree.identify_row(ev.y), self.tree.identify_column(ev.x)
+        if not item or not c:
+            return
+        ci = int(self.tree.cget("displaycolumns")[int(c[1:]) - 1][1:]) \
+            if self.tree.cget("displaycolumns") not in ("#all", ("#all",)) else int(c[1:]) - 1
+        ri = self.tree.index(item)
+        w = ctk.CTkToplevel(self, fg_color=BG)
+        w.title(f"{self.header[ci]} — row {ri + 1}")
+        w.geometry("720x480")
+        t = ThemedText(w, height=20)
+        t.pack(fill="both", expand=True, padx=16, pady=16)
+        t.insert("1.0", self.data[ri][ci] or "(empty)")
+        t.configure(state="disabled")
+        modal(w, self)
+
+    # ------------------------------------------------------------ choices
+    def _set_role(self, h, key):
+        for col_, k in list(self.role.items()):
+            if k == key or col_ == h:
+                del self.role[col_]
+        if key:
+            self.role[h] = key
+            if key == "Report text":
+                self.also.discard(h)
+        self._refresh()
+
+    def _toggle(self, bag, h, on):
+        (bag.add if on else bag.discard)(h)
+        if bag is self.also and self.role.get(h) == "Report text":
+            bag.discard(h)
+        self._refresh()
+
+    def _mapping(self):
+        m = {k: h for h, k in self.role.items()}
+        m["Also search"] = [h for h in self.header if h in self.also and self.role.get(h) != "Report text"]
+        m["Keep"] = [h for h in self.header if h in self.keep and h not in self.role]
+        m["Header row"] = self._header_row()
+        f = {k: (e.get().strip() if str(e.cget("state")) == "normal" else self.initial.get("Filters", {}).get(k, ""))
+             for k, e in (("date_from", self.e_from), ("date_to", self.e_to), ("exam_contains", self.e_exam))}
+        m["Filters"] = {k: v for k, v in f.items() if v}
+        return m
+
+    def _refresh(self):
+        for h, cd in self.cards.items():
+            k = self.role.get(h)
+            cd["var"].set(self.role_label[k] if k else NONE)
+            cd["frame"].configure(border_color=ACCENT if k else (LINE2 if h in self.also or h in self.keep
+                                                                  else BORDER), border_width=2 if k else 1)
+            cd["also_v"].set(h in self.also)
+            cd["keep_v"].set(h in self.keep and k is None)
+            cd["also"].configure(state="disabled" if k == "Report text" else "normal")
+            cd["keep"].configure(state="disabled" if k else "normal")
+        if self.tree is not None:
+            for i, h in enumerate(self.header):
+                k = self.role.get(h)
+                tags = ([self.role_label[k].upper()] if k else []) + (["+ SEARCHED"] if h in self.also else []) \
+                    + (["+ KEPT"] if h in self.keep and not k else [])
+                txt = f"{h}  ▸ {' '.join(tags)}" if tags else h
+                self.tree.heading(f"c{i}", text=txt)
+                self.tree.column(f"c{i}", width=max(self.tree.column(f"c{i}", "width"), 7 * len(txt) + 34))
+        m = self._mapping()
+        missing = [lbl for k, lbl, req in ROLES if req and k not in m]
+        self.err.configure(text=("Still to choose: " + ", ".join(missing)) if missing else "")
+        warn = mapping_warnings(m, self.header, self.data)
+        self.warn.configure(text="\n".join("⚠  " + w for w in warn))
+        has_date, has_exam = "Report date" in m, "Exam" in m
+        for e, ok in ((self.e_from, has_date), (self.e_to, has_date), (self.e_exam, has_exam)):
+            e.configure(state="normal" if ok else "disabled")
+        self.f_hint.configure(text="" if has_date and has_exam else
+                              "Date filters need a Report date column; the exam filter needs an Exam / study "
+                              "name column. Separate several exam words with commas (any one matches).")
 
     def _ok(self):
-        m = {k: self.vars[k].get() for k, _, _ in ROLES if self.vars[k].get() in self.header}
+        m = self._mapping()
         if "MRN" not in m or "Report text" not in m:
             self.err.configure(text="Please choose the MRN column and the Report text column.")
             return
-        if len(set(m.values())) != len(m):
-            self.err.configure(text="Each column can only have one role.")
-            return
+        from .research import date_key
+        for k in ("date_from", "date_to"):
+            v = m["Filters"].get(k)
+            if v and not re.match(r"\d{4}-\d{2}-\d{2}$", date_key(v)[:10]):
+                self.err.configure(text=f"“{v}” is not a date. Use e.g. 2021-03-31 or 31/03/2021.")
+                return
+        if "Report date" not in m:
+            m["Filters"].pop("date_from", None)
+            m["Filters"].pop("date_to", None)
+        if "Exam" not in m:
+            m["Filters"].pop("exam_contains", None)
+        mem = load_settings().get("mapping_memory", {})
+        mem.pop(self._signature(), None)
+        mem[self._signature()] = m
+        save_settings(mapping_memory=dict(list(mem.items())[-30:]))   # remember the last 30 layouts
         self.on_done(m, self.sheet.get() or None)
         self.destroy()
 
@@ -676,6 +903,19 @@ class ProfileEditor(ctk.CTkToplevel):
         accent_button(bot, "Save profile", self._save, width=180).pack(side="right")
         ghost_button(bot, "Cancel", self.destroy, width=100).pack(side="right", padx=10)
 
+        meas = card(self)
+        meas.pack(fill="x", side="bottom", padx=24, pady=(8, 0))
+        ctk.CTkLabel(meas, text="Measurements  (optional)", font=F(13, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=18, pady=(12, 0))
+        ctk.CTkLabel(meas, text="Numbers copied into the results, one per line:  Name | words near the number "
+                               "| unit (mm, cm, ml, % … or blank for “grade 2”) | max, min or first",
+                     font=F(11), text_color=MUTED).pack(anchor="w", padx=18)
+        self.meas = ThemedText(meas, mono=True, soft=True, height=3)
+        self.meas.pack(fill="x", padx=18, pady=(6, 14))
+        self.meas_adv = {m.name: m.pattern for m in profile.measurements if m.pattern}
+        self.meas.insert("1.0", "\n".join(f"{m.name} | {', '.join(m.near)} | {m.unit} | {m.pick}"
+                                          for m in profile.measurements))
+
         req = card(self)
         req.pack(fill="x", side="bottom", padx=24)
         ctk.CTkLabel(req, text="Required combinations  (optional)", font=F(13, "bold"), text_color=TEXT).pack(
@@ -788,12 +1028,29 @@ class ProfileEditor(ctk.CTkToplevel):
                     return messagebox.showwarning(APP_NAME, "Required combination uses unknown concept(s):\n"
                                                   + ", ".join(bad), parent=self)
                 groups.append(g)
+        measurements = []
+        for line in self.meas.get("1.0", "end").splitlines():
+            parts = [x.strip() for x in line.split("|")]
+            if not parts[0]:
+                continue
+            parts += [""] * (4 - len(parts))
+            if parts[3] not in ("", "max", "min", "first"):
+                return messagebox.showwarning(APP_NAME, f"Measurement “{parts[0]}”: the last part must be max, "
+                                                        "min or first.", parent=self)
+            d = {"name": parts[0], "near": [w.strip() for w in parts[1].split(",") if w.strip()],
+                 "unit": parts[2], "pick": parts[3] or "max"}
+            if parts[0] in self.meas_adv:
+                d["pattern"] = self.meas_adv[parts[0]]
+            if not d["near"] and not d.get("pattern"):
+                return messagebox.showwarning(APP_NAME, f"Measurement “{parts[0]}” needs at least one word to look "
+                                                        "for, e.g.  Aneurysm size | aneurysm* | mm", parent=self)
+            measurements.append(d)
         try:
             prof = Profile.from_dict({
                 "name": name, "description": self.desc.get(),
                 "likely_threshold": float(self.likely.get()), "possible_threshold": float(self.possible.get()),
                 "impression_bonus": float(self.bonus.get()), "concepts": self.concepts, "required_groups": groups,
-                "fuzzy": bool(self.fuzzy.get()),
+                "fuzzy": bool(self.fuzzy.get()), "measurements": measurements,
             })
         except Exception as e:
             return messagebox.showerror(APP_NAME, f"Profile is not valid:\n{e}", parent=self)
@@ -1411,6 +1668,12 @@ class AccioApp(ctk.CTk):
         if self._is_table():
             if p and self.mapping:
                 lines = [f"{label:<17}→ {self.mapping[k]}" for k, label, _ in ROLES if k in self.mapping]
+                if self.mapping.get("Also search"):
+                    lines.append(f"{'Also searched':<17}→ {', '.join(self.mapping['Also search'])}")
+                if self.mapping.get("Keep"):
+                    lines.append(f"{'Kept in export':<17}→ {len(self.mapping['Keep'])} column(s)")
+                if self.mapping.get("Filters"):
+                    lines.append(f"{'Filters':<17}→ {describe_filters(self.mapping['Filters'])}")
                 self.map_label.configure(text="\n".join(lines), text_color=TEXT)
             else:
                 self.map_label.configure(text="Choose a spreadsheet, then map which column\nholds the MRN and "
@@ -1483,8 +1746,12 @@ class AccioApp(ctk.CTk):
         try:
             t0 = datetime.now()
             if is_table:
+                skipped = {}
                 reports = list(read_table(src, mapping["Report text"], mapping.get("MRN"), sheet,
-                                          mapping.get("Accession"), mapping.get("Report date")))
+                                          mapping.get("Accession"), mapping.get("Report date"),
+                                          exam_col=mapping.get("Exam"), also_text=mapping.get("Also search", ()),
+                                          carry=mapping.get("Keep", ()), header_row=mapping.get("Header row", 1),
+                                          filters=mapping.get("Filters"), skipped=skipped))
             else:
                 reports = list(read_folder(src))
             if not reports:
@@ -1498,8 +1765,17 @@ class AccioApp(ctk.CTk):
             self._ui(lambda: self.status.configure(text="Writing Excel file…"))
             run_info = {"Input": src, "Input type": "spreadsheet" if is_table else "folder of files",
                         "Input SHA-256": sha256_file(src), "Sheet": sheet or "",
-                        "Column mapping": ", ".join(f"{k} = {v}" for k, v in mapping.items()) if is_table else "",
-                        "Empty reports skipped": "yes (rows with no report text)" if is_table else "n/a"}
+                        "Column mapping": ", ".join(f"{k} = {v}" for k, v in mapping.items()
+                                                    if k in dict((r[0], 1) for r in ROLES)) if is_table else "",
+                        "Empty reports skipped": "n/a"}
+            if is_table:
+                run_info.update({
+                    "Header row": mapping.get("Header row", 1) or "none",
+                    "Also searched": ", ".join(mapping.get("Also search", [])) or "none",
+                    "Columns kept": ", ".join(mapping.get("Keep", [])) or "none",
+                    "Filters": describe_filters(mapping.get("Filters")) or "none",
+                    "Empty reports skipped": skipped.get("empty", 0),
+                    "Reports excluded by filters": skipped.get("filtered", 0)})
             try:
                 export(results, prof, out, include_text=inc, run_info=run_info)
                 self.run_info, self.inc_text = run_info, inc

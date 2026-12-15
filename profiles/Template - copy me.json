@@ -1,15 +1,74 @@
 {
   "name": "Template - copy me",
-  "description": "Example structure. Duplicate this profile and replace the concepts with your diagnosis's findings.",
+  "description": "Example structure. Duplicate this profile and replace the concepts with your diagnosis's findings. Measurements are optional: each copies a number found in the same sentence as one of its words.",
   "likely_threshold": 5,
   "possible_threshold": 2,
   "impression_bonus": 1.5,
   "concepts": [
-    {"name": "Named diagnosis", "weight": 5, "terms": ["diagnosis name", "synonym", "ABBR"]},
-    {"name": "Key finding A", "weight": 2, "terms": ["finding a*", "another wording"]},
-    {"name": "Key finding B", "weight": 2, "terms": ["finding b*"]},
-    {"name": "Supporting finding", "weight": 1, "terms": ["minor sign"]},
-    {"name": "Points against", "weight": -2, "terms": ["mimic diagnosis"]}
+    {
+      "name": "Named diagnosis",
+      "weight": 5,
+      "terms": [
+        "diagnosis name",
+        "synonym",
+        "ABBR"
+      ]
+    },
+    {
+      "name": "Key finding A",
+      "weight": 2,
+      "terms": [
+        "finding a*",
+        "another wording"
+      ]
+    },
+    {
+      "name": "Key finding B",
+      "weight": 2,
+      "terms": [
+        "finding b*"
+      ]
+    },
+    {
+      "name": "Supporting finding",
+      "weight": 1,
+      "terms": [
+        "minor sign"
+      ]
+    },
+    {
+      "name": "Points against",
+      "weight": -2,
+      "terms": [
+        "mimic diagnosis"
+      ]
+    }
   ],
-  "required_groups": [["Named diagnosis"], ["Key finding A", "Key finding B"]]
+  "required_groups": [
+    [
+      "Named diagnosis"
+    ],
+    [
+      "Key finding A",
+      "Key finding B"
+    ]
+  ],
+  "measurements": [
+    {
+      "name": "Lesion size (mm)",
+      "near": [
+        "lesion*"
+      ],
+      "unit": "mm",
+      "pick": "max"
+    },
+    {
+      "name": "Grade",
+      "near": [
+        "grade"
+      ],
+      "unit": "",
+      "pick": "max"
+    }
+  ]
 }

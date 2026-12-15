@@ -159,6 +159,88 @@ def edit_distance(a: str, b: str, limit: int = 2) -> int:
 WORD_RE = re.compile(r"[A-Za-z][A-Za-z\-]{5,}")
 
 
+# Numbers pulled out of reports ("Measurements"): e.g. aneurysm size in mm, ejection fraction in %.
+UNIT_ALIASES = {"mm": {"mm": 1, "millimetre": 1, "millimeter": 1, "cm": 10, "centimetre": 10, "centimeter": 10},
+                "cm": {"cm": 1, "centimetre": 1, "centimeter": 1, "mm": 0.1, "millimetre": 0.1, "millimeter": 0.1},
+                "ml": {"ml": 1, "mls": 1, "cc": 1, "millilitre": 1, "milliliter": 1},
+                "%": {"%": 1, "percent": 1, "per cent": 1}}
+_NUM = r"(\d+(?:[.,]\d+)?)"
+NEAR_CHARS = 40
+
+
+@dataclass
+class Measurement:
+    name: str
+    near: list[str] = field(default_factory=list)   # words that must be in the same sentence
+    unit: str = ""                                  # mm, cm, ml, % or any literal unit; "" = number after the word
+    pick: str = "max"                               # max / min / first
+    pattern: str = ""                               # advanced: own regex, group 1 = the number
+    near_re: re.Pattern | None = field(default=None, repr=False)
+    value_re: re.Pattern | None = field(default=None, repr=False)
+    factors: dict = field(default_factory=dict, repr=False)
+
+    def compile(self):
+        terms = [t for t in self.near if t.strip()]
+        self.near_re = (re.compile("|".join(f"(?:{term_to_regex(t).pattern})" for t in terms), re.IGNORECASE)
+                        if terms else None)
+        if self.pattern:
+            self.value_re = re.compile(self.pattern, re.IGNORECASE)
+            return
+        u = self.unit.strip().lower()
+        if u:
+            self.factors = UNIT_ALIASES.get(u, {u: 1})
+            units = "|".join(re.escape(k) for k in sorted(self.factors, key=len, reverse=True))
+            dims = rf"{_NUM}(?:\s*(?:x|×|\*|by)\s*{_NUM})?(?:\s*(?:x|×|\*|by)\s*{_NUM})?"
+            tail = r"(?![a-z])" if u[-1].isalpha() else ""
+            self.value_re = re.compile(rf"(?<![\w.]){dims}\s*({units}){tail}", re.IGNORECASE)
+        else:
+            self.value_re = None   # number right after a "near" word, e.g. "Fazekas grade 2", "BI-RADS 4"
+
+    def to_dict(self):
+        d = {"name": self.name, "near": self.near, "unit": self.unit, "pick": self.pick}
+        if self.pattern:
+            d["pattern"] = self.pattern
+        return d
+
+    def find(self, text: str, sentences):
+        vals = []
+        for a, b in sentences:
+            sent = text[a:b]
+            nears = list(self.near_re.finditer(sent)) if self.near_re else [None]
+            if self.near_re:
+                # a negated mention ("not an aneurysm") gives no measurement
+                nears = [nm for nm in nears if not _context(sent, nm.start(), nm.end())[0]]
+                if not nears:
+                    continue
+            if self.value_re is not None:
+                found = list(self.value_re.finditer(sent))
+                if self.near_re:
+                    # each word takes its nearest number, within 40 characters ("1.2 cm aneurysm with a 4 mm neck")
+                    def gap(m, nm):
+                        return max(0, nm.start() - m.end(), m.start() - nm.end())
+                    found = list({id(m): m for m in (min(found, key=lambda m, nm=nm: gap(m, nm), default=None)
+                                                     for nm in nears)
+                                  if m is not None and any(gap(m, nm) <= NEAR_CHARS for nm in nears)}.values())
+                for m in found:
+                    if self.pattern:
+                        nums = [m.group(1)]
+                        f = 1
+                    else:
+                        nums = [g for g in m.groups()[:3] if g]
+                        f = self.factors.get(m.group(4).lower(), 1)
+                    vals.extend(float(x.replace(",", ".")) * f for x in nums)
+            else:
+                for nm in nears:
+                    m = re.match(r"[\s:=\-]*(?:grade|score|category|class|of|is|was)?[\s:=\-]*" + _NUM,
+                                 sent[nm.end():nm.end() + 30], re.IGNORECASE)
+                    if m:
+                        vals.append(float(m.group(1).replace(",", ".")))
+        if not vals:
+            return None
+        v = {"min": min(vals), "first": vals[0]}.get(self.pick, max(vals))
+        return int(v) if float(v).is_integer() else round(v, 2)
+
+
 @dataclass
 class Profile:
     name: str
@@ -170,6 +252,7 @@ class Profile:
     concepts: list[Concept] = field(default_factory=list)
     # list of groups; requirement is met when ALL concepts of ANY group are present
     required_groups: list[list[str]] = field(default_factory=list)
+    measurements: list[Measurement] = field(default_factory=list)
     any_re: re.Pattern | None = field(default=None, repr=False, compare=False)
     fuzzy_vocab: list = field(default_factory=list, repr=False, compare=False)
     fuzzy_cache: dict = field(default_factory=dict, repr=False, compare=False)
@@ -191,9 +274,14 @@ class Profile:
             concepts=[Concept(c["name"], float(c.get("weight", 1)), list(c.get("terms", [])))
                       for c in d.get("concepts", [])],
             required_groups=[list(g) for g in d.get("required_groups", [])],
+            measurements=[Measurement(m["name"], list(m.get("near", [])), str(m.get("unit", "")),
+                                      str(m.get("pick", "max")), str(m.get("pattern", "")))
+                          for m in d.get("measurements", [])],
         )
         for c in p.concepts:
             c.compile()
+        for m in p.measurements:
+            m.compile()
         pats = [pt for c in p.concepts for pt in c.patterns]
         # one combined case-insensitive search used only as a quick "anything here?" pre-filter
         p.any_re = re.compile("|".join(f"(?:{pt.pattern})" for pt in pats), re.IGNORECASE) if pats else None
@@ -235,6 +323,7 @@ class Profile:
             "impression_bonus": self.impression_bonus, "fuzzy": self.fuzzy,
             "concepts": [{"name": c.name, "weight": c.weight, "terms": c.terms} for c in self.concepts],
             "required_groups": self.required_groups,
+            **({"measurements": [m.to_dict() for m in self.measurements]} if self.measurements else {}),
         }
 
     def save(self, path: str | Path):
@@ -285,6 +374,7 @@ class Result:
     found: dict[str, float]          # concept -> contribution
     hits: list[Hit]
     meta: dict = field(default_factory=dict)   # MRN, Accession, Report date ...
+    measures: dict = field(default_factory=dict)   # measurement name -> number
 
 
 # --------------------------------------------------------------------------- #
@@ -398,9 +488,16 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
     raw = [(c, m.start(), m.end()) for c in profile.concepts if c.combined is not None
            for m in c.combined.finditer(text)]
     fuzzy_on = profile.fuzzy and profile.fuzzy_vocab
+    measures = {}
+    if profile.measurements:
+        sl = list(_sentences(text))
+        for mdef in profile.measurements:
+            v = mdef.find(text, sl)
+            if v is not None:
+                measures[mdef.name] = v
     if not raw and not (fuzzy_on and any(profile.fuzzy_lookup(w.group()) for w in WORD_RE.finditer(text))):
         return Result(report_id, source, original, 0, "Unlikely", not profile.required_groups, {}, [],
-                      dict(meta or {}))
+                      dict(meta or {}), measures)
     sents = list(_sentences(text))
     s_starts = [a for a, _b in sents]
     by_sent: dict[int, list] = {}
@@ -483,7 +580,7 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
         cls = "Possible"
     else:
         cls = "Unlikely"
-    return Result(report_id, source, original, score, cls, req, found, hits, dict(meta or {}))
+    return Result(report_id, source, original, score, cls, req, found, hits, dict(meta or {}), measures)
 
 
 def analyze_many(reports, profile: Profile, progress=None):

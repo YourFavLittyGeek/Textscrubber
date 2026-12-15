@@ -211,31 +211,183 @@ def guess_mapping(header, data):
                      "patient number", "pid"), {text_i})
     m["Accession"] = find(("accession", "acc no", "acc_no", "acc#", "acc. no", "study id"), {text_i, m["MRN"]})
     m["Report date"] = find(("date", "time", "performed", "signed"), {text_i, m["MRN"], m["Accession"]})
+    m["Exam"] = find(("exam", "procedure", "study desc", "description", "modality", "examination"),
+                     {text_i, m["MRN"], m["Accession"], m["Report date"]})
     return {k: header[v] for k, v in m.items() if v is not None}
 
 
-def read_table(path, text_col, id_col=None, sheet=None, accession_col=None, date_col=None):
-    """Yield (id, source, text, meta) from a spreadsheet, one report per row."""
+def col_letter(i: int) -> str:
+    """0 -> A, 25 -> Z, 26 -> AA (as Excel shows it)."""
+    out = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def split_header(rows, header_row=1):
+    """header_row is 1-based; 0 means the sheet has no header row (columns are named by letter)."""
+    width = max((len(r) for r in rows), default=0)
+    if header_row and len(rows) >= header_row:
+        header = _header_names(list(rows[header_row - 1]) + [None] * (width - len(rows[header_row - 1])))
+        body = rows[header_row:]
+    else:
+        header = [f"Column {col_letter(i)}" for i in range(width)]
+        body = rows
+    data = [[_fmt(r[i]) if i < len(r) else "" for i in range(len(header))] for r in body]
+    return header, data
+
+
+def preview_rows(path, sheet=None, n=60):
+    """The first n raw rows; cheap enough to run on a background thread for the mapping screen."""
+    return _table_rows(Path(path), sheet, limit=n)
+
+
+def detect_header_row(rows, look=10) -> int:
+    """Guess which of the first rows holds the column names (title rows above a table are common).
+    The header row is the first fairly full row of short, distinct, non-numeric labels."""
+    best, best_score = 1, -1
+    width = max((sum(v is not None and str(v).strip() != "" for v in r) for r in rows[:look]), default=0)
+    for k, r in enumerate(rows[:look], start=1):
+        cells = [str(v).strip() for v in r if v is not None and str(v).strip()]
+        if not cells or len(cells) < max(1, width // 2):
+            continue
+        labelish = sum(1 for c in cells if len(c) <= 40 and not re.fullmatch(r"[\d.,:/ -]+", c))
+        score = labelish / len(cells) + (len(set(cells)) == len(cells)) * 0.5 + len(cells) / max(width, 1) * 0.5
+        if score > best_score + 0.2:
+            best, best_score = k, score
+    return best
+
+
+_DATE_RE = re.compile(r"^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})([ T]\d{1,2}:\d{2}.*)?$")
+
+
+def column_stats(values) -> dict:
+    """Fill %, typical content and average length of one column's sample values."""
+    vals = [v for v in values if v]
+    n = max(len(values), 1)
+    stats = {"fill": len(vals) / n, "avg_len": (sum(len(v) for v in vals) / len(vals)) if vals else 0,
+             "unique": len(set(vals)) / max(len(vals), 1), "kind": "empty"}
+    if not vals:
+        return stats
+    if sum(bool(_DATE_RE.match(v)) for v in vals) >= 0.8 * len(vals):
+        stats["kind"] = "date"
+    elif stats["avg_len"] >= 80 or sum(len(v) > 150 for v in vals) >= 0.3 * len(vals):
+        stats["kind"] = "long text"
+    elif sum(bool(re.fullmatch(r"[A-Za-z]{0,4}[-#]?\d[\d-]{2,}[A-Za-z]{0,3}", v)) for v in vals) >= 0.8 * len(vals):
+        stats["kind"] = "ID-like"
+    elif sum(bool(re.fullmatch(r"-?[\d.,]+", v)) for v in vals) >= 0.8 * len(vals):
+        stats["kind"] = "number"
+    else:
+        stats["kind"] = "short text"
+    return stats
+
+
+def mapping_warnings(mapping: dict, header, data) -> list[str]:
+    """Plain-language checks shown before a run."""
+    w = []
+    col = {h: i for i, h in enumerate(header)}
+
+    def vals(name):
+        return [r[col[name]] for r in data] if name in col else []
+
+    t = mapping.get("Report text")
+    if t in col:
+        st = column_stats(vals(t))
+        if st["kind"] in ("ID-like", "date", "number"):
+            w.append(f"“{t}” looks like {st['kind']} values, not report text.")
+        elif st["avg_len"] and st["avg_len"] < 25:
+            w.append(f"“{t}” holds short entries (about {st['avg_len']:.0f} characters); is it the report?")
+        empty = sum(1 for v in vals(t) if not v)
+        if empty:
+            w.append(f"{empty} of the first {len(data)} rows have no report text and will be skipped.")
+    m = mapping.get("MRN")
+    if m in col:
+        v = vals(m)
+        if sum(1 for x in v if not x):
+            w.append(f"{sum(1 for x in v if not x)} of the first {len(data)} rows have no MRN.")
+        if column_stats(v)["kind"] == "long text":
+            w.append(f"“{m}” looks like long text, not an MRN.")
+    d = mapping.get("Report date")
+    if d in col and column_stats(vals(d))["kind"] not in ("date", "empty"):
+        w.append(f"“{d}” does not look like dates.")
+    return w
+
+
+def keep_report(meta: dict, filters: dict | None) -> bool:
+    """Optional filters chosen on the mapping screen: date range and exam-name words."""
+    if not filters:
+        return True
+    from .research import date_key
+    d = date_key(meta.get("Report date", ""))[:10]
+    if filters.get("date_from") and (not d or d < date_key(filters["date_from"])[:10]):
+        return False
+    if filters.get("date_to") and (not d or d > date_key(filters["date_to"])[:10]):
+        return False
+    words = [x.strip().lower() for x in str(filters.get("exam_contains", "")).split(",") if x.strip()]
+    if words and not any(x in meta.get("Exam", "").lower() for x in words):
+        return False
+    return True
+
+
+def read_table(path, text_col, id_col=None, sheet=None, accession_col=None, date_col=None,
+               exam_col=None, also_text=(), carry=(), header_row=1, filters=None, skipped=None):
+    """Yield (id, source, text, meta) from a spreadsheet, one report per row, streaming.
+    also_text: more text columns searched with the report (each added under its own heading).
+    carry: other columns copied unchanged into the export. filters: see keep_report.
+    skipped: optional dict that receives counts of rows left out."""
     path = Path(path)
     rows = _iter_rows(path, sheet)
-    first = next(rows, None)
+    first = None
+    for _ in range(max(header_row, 1)):
+        first = next(rows, None)
     if first is None:
         return
-    header = _header_names(first)
-    idx = {name: (header.index(col) if col and col in header else None)
-           for name, col in (("text", text_col), ("MRN", id_col), ("Accession", accession_col),
-                             ("Report date", date_col))}
-    ti = idx["text"]
+    if header_row:
+        header = _header_names(first)
+        body = rows
+        start = header_row + 1
+    else:
+        from itertools import chain
+        header = [f"Column {col_letter(i)}" for i in range(len(first))]
+        body = chain([first], rows)
+        start = 1
+
+    def where(col):
+        return header.index(col) if col and col in header else None
+    idx = {"MRN": where(id_col), "Accession": where(accession_col), "Report date": where(date_col),
+           "Exam": where(exam_col)}
+    ti = where(text_col)
     if ti is None:
         raise ValueError(f"Column '{text_col}' not found in the spreadsheet.")
+    extra = [(c, where(c)) for c in also_text if where(c) is not None and c != text_col]
+    keep = [(c, where(c)) for c in carry if where(c) is not None]
+    if skipped is not None:
+        skipped.setdefault("empty", 0)
+        skipped.setdefault("filtered", 0)
 
     def cell(r, i):
         return _fmt(r[i]) if i is not None and i < len(r) else ""
 
-    for n, r in enumerate(rows, start=2):
-        text = r[ti] if ti < len(r) else None
-        if text is None or str(text).strip() == "":
+    for n, r in enumerate(body, start=start):
+        main = r[ti] if ti < len(r) else None
+        main = "" if main is None else str(main)
+        parts = [main] if main.strip() else []
+        for c, i in extra:
+            v = r[i] if i < len(r) else None
+            if v is not None and str(v).strip():
+                parts.append(f"{c.upper()}:\n{v}")
+        if not parts:
+            if skipped is not None:
+                skipped["empty"] += 1
             continue
-        meta = {k: cell(r, idx[k]) for k in ("MRN", "Accession", "Report date") if idx[k] is not None}
+        meta = {k: cell(r, i) for k, i in idx.items() if i is not None}
+        if not keep_report(meta, filters):
+            if skipped is not None:
+                skipped["filtered"] += 1
+            continue
+        for c, i in keep:
+            meta.setdefault(c, cell(r, i))
         rid = meta.get("MRN") or f"row {n}"
-        yield rid, f"{path.name} row {n}", str(text), meta
+        yield rid, f"{path.name} row {n}", "\n\n".join(parts), meta

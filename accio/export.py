@@ -179,11 +179,13 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
 
     # ---------------- Results ----------------
     ws = wb.create_sheet("Results")
-    meta_keys = [k for k in ("MRN", "Accession", "Report date") if any(k in r.meta for r in results)]
+    meta_keys = [k for k in ("MRN", "Accession", "Report date", "Exam") if any(k in r.meta for r in results)]
     first = meta_keys or ["Report ID"]
+    carried = list(dict.fromkeys(k for r in results for k in r.meta if k not in meta_keys))
+    measures = [m.name for m in getattr(profile, "measurements", [])]
     cols = first + ["Source", "Classification", "Score", "Requirement met",
-                    "Concepts found", "Key evidence", "Negated mentions", "Change over time"]
-    widths = [16] * len(first) + [24, 14, 8, 12, 40, 70, 40, 22]
+                    "Concepts found", "Key evidence", "Negated mentions", "Change over time"] + measures + carried
+    widths = [16] * len(first) + [24, 14, 8, 12, 40, 70, 40, 22] + [14] * len(measures) + [18] * len(carried)
     cls_col = len(first) + 2
     if include_text:
         cols.append("Report (highlighted)")
@@ -200,6 +202,7 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         changes = ", ".join(dict.fromkeys(f"{h.concept}: {h.change}" for h in r.hits if h.change and not h.negated))
         row = ids + [r.source, r.classification, r.score, "Yes" if r.requirement_met else "No", concepts,
                      evidence, negated, changes]
+        row += [getattr(r, "measures", {}).get(k, "") for k in measures] + [r.meta.get(k, "") for k in carried]
         if include_text:
             row.append(_highlighted(r.text, r.hits))
         ws.append(_wcells(ws, row, fill=lambda i, r=r: FILLS.get(r.classification) if i == cls_col else None,

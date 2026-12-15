@@ -18,6 +18,13 @@ def main():
     ap.add_argument("--accession-col")
     ap.add_argument("--date-col")
     ap.add_argument("--sheet")
+    ap.add_argument("--exam-col", help="exam / study name column (for --exam-contains)")
+    ap.add_argument("--also-text", action="append", default=[], help="another text column to search (repeatable)")
+    ap.add_argument("--keep", action="append", default=[], help="column copied into the export (repeatable)")
+    ap.add_argument("--header-row", type=int, default=1, help="row with the column names (0 = none)")
+    ap.add_argument("--date-from")
+    ap.add_argument("--date-to")
+    ap.add_argument("--exam-contains", help="comma-separated words; keep reports whose exam name has any")
     ap.add_argument("--no-text", action="store_true", help="do not copy full report text into Excel")
     a = ap.parse_args()
 
@@ -28,7 +35,10 @@ def main():
     else:
         if not a.text_col:
             ap.error("--text-col is required for spreadsheets")
-        reports = read_table(src, a.text_col, a.id_col, a.sheet, a.accession_col, a.date_col)
+        filters = {k: v for k, v in (("date_from", a.date_from), ("date_to", a.date_to),
+                                     ("exam_contains", a.exam_contains)) if v}
+        reports = read_table(src, a.text_col, a.id_col, a.sheet, a.accession_col, a.date_col, exam_col=a.exam_col,
+                             also_text=a.also_text, carry=a.keep, header_row=a.header_row, filters=filters)
     results = analyze_many(reports, prof)
     run_info = {"Input": str(src), "Input type": "folder of files" if src.is_dir() else "spreadsheet",
                 "Input SHA-256": sha256_file(src), "Sheet": a.sheet or "", "Run from": "command line",

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0 — column mapping and measurements (2026-12-15)
+* Mapping screen rebuilt: one card per column (header, letter, fill %, kind, examples, role dropdown, "Also search" and "Keep in export" checkboxes) above a 50-row sheet preview with clickable headers; double-click a cell for its full text. Read on a background thread (the window no longer freezes).
+* Header row detection and choice (or none); Exam / study name role; date-range and exam-name filters (counts of excluded rows in Run info); pre-run warnings; column search; mapping remembered per sheet layout (last 30).
+* Several text columns searched together (extra ones added under their own heading, so an IMPRESSION column counts as the impression section).
+* Measurements in profiles (unit conversion mm/cm, ml, %; nearest number within 40 characters; negated mentions skipped) as extra Results columns; editable in the profile editor.
+* New example profile "Intracranial aneurysm (example)"; command line gains --also-text, --keep, --header-row, --exam-col, --date-from, --date-to, --exam-contains.
+* 6 new tests (62 total).
+
 ## 1.4.1 — large spreadsheets (2026-12-15)
 ### Fixed: app closed without a message on large Excel files
 * Cause: the Excel export built the whole workbook in memory (≈3.5 GB for 50,000 reports), so Windows ended the app. The windowed app had no console, so the error was never shown.

@@ -1,0 +1,20 @@
+{
+  "name": "Intracranial aneurysm (example)",
+  "description": "Starting point, not validated: finds reported intracranial aneurysms and copies the largest size and neck (mm). Review the terms and weights for your own reports before research use.",
+  "likely_threshold": 5,
+  "possible_threshold": 2,
+  "impression_bonus": 1.5,
+  "fuzzy": true,
+  "concepts": [
+    {"name": "Aneurysm", "weight": 5, "terms": ["aneurysm*", "aneurysmal dilatation"]},
+    {"name": "Named location", "weight": 1, "terms": ["MCA bifurcation", "ACOM", "AComA", "anterior communicating artery", "PCOM", "PComA", "posterior communicating artery", "basilar tip", "carotid terminus", "ophthalmic segment", "pericallosal"]},
+    {"name": "Morphology", "weight": 1, "terms": ["saccular", "fusiform", "lobulated", "daughter sac*", "bleb", "neck measur*"]},
+    {"name": "Treated", "weight": 1, "terms": ["coil*", "clip*", "flow diverter*", "stent-assisted"]},
+    {"name": "Infundibulum / mimic", "weight": -3, "terms": ["infundibulum", "infundibular", "junctional dilatation", "vessel loop", "fenestration"]}
+  ],
+  "required_groups": [["Aneurysm"]],
+  "measurements": [
+    {"name": "Largest aneurysm size (mm)", "near": ["aneurysm*", "sac"], "unit": "mm", "pick": "max"},
+    {"name": "Aneurysm neck (mm)", "near": ["neck"], "unit": "mm", "pick": "max"}
+  ]
+}

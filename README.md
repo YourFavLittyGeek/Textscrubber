@@ -29,6 +29,17 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
+## What's new in v1.5
+- **Large spreadsheets no longer close the app.** Results are written to Excel row by row (50,000 reports: about 530 MB of memory instead of 3.5 GB). Errors are logged to `%LOCALAPPDATA%\Accio\accio.log`.
+- **New column-mapping screen.** Every column is shown as a card with its real header, its column letter, how full it is, what it looks like (long text, date, ID-like…) and example values. Pick the role from the card's dropdown, or click a column name in the sheet preview below it (first 50 rows; double-click a cell to read it all).
+  - **Column names on row …**: title rows above the table are detected automatically, and you can change the row or choose *none*.
+  - **Also search this text**: search several text columns together, e.g. Findings + Impression.
+  - **Keep in export**: copy other columns (ward, scanner, referrer…) into the results.
+  - **Exam / study name** role and **Only include** filters: a date range and exam-name words (e.g. `MRI brain, MR head`).
+  - Warnings before the run (e.g. the report column looks like IDs, rows without MRN), a column search box, and Accio remembers the mapping for each sheet layout.
+- **Measurements**: profiles can copy numbers into the results, e.g. aneurysm size in mm (cm converted), ejection fraction %, Fazekas grade. Each measurement takes the number nearest its words; negated mentions are ignored.
+- New example profile: **Intracranial aneurysm (example)** — a starting point for a non-CAA question, not validated.
+
 ## What's new in v1.4 (engineering audit)
 - 22 bugs fixed: RTF and UTF-16 files are read correctly, a stray control character no longer breaks the Excel export, and invisible characters or Unicode dashes no longer hide findings. Validation counts each patient once.
 - Validation is **corrected for the stratified review sample**, giving cohort-level sensitivity, specificity, PPV and NPV with bootstrap 95 % CIs.
@@ -95,6 +106,7 @@ Press **New**, **Edit** or **Duplicate**. Profiles are saved in `Documents\Accio
 | **Thresholds** | Score needed for *Likely* and for *Possible* |
 | **Required combinations** | For *Likely*, at least one line must be fully present, e.g. `Microbleeds + White matter edema` |
 | **Impression bonus** | Findings stated in the IMPRESSION/CONCLUSION section count more |
+| **Measurements** | Optional numbers to copy, one per line: `Name \| words \| unit \| max/min/first`, e.g. `Aneurysm size (mm) \| aneurysm* \| mm \| max`. Leave the unit blank for numbers right after the word (`Fazekas \| Fazekas`) |
 
 ### How Accio reads context (not just keyword counting)
 - **Negated** findings ("*no* microbleeds", "edema *has resolved*") score **0 points**.
@@ -105,7 +117,7 @@ Press **New**, **Edit** or **Duplicate**. Profiles are saved in `Documents\Accio
 
 ## Excel output
 - **Summary**: counts and % per class, how often each concept was found, and a chart.
-- **Results**: one row per report with its class (color-coded), score, the concepts found, the key sentences, negated mentions, and the full report with findings in red (uncertain ones orange, negated ones struck through).
+- **Results**: one row per report with its class (color-coded), score, the concepts found, the key sentences, negated mentions, any measurements and kept columns, and the full report with findings in red (uncertain ones orange, negated ones struck through).
 - **Evidence**: one row per keyword hit, for auditing.
 - **Profile used**: the exact profile used for the run, for reproducibility (methods sections).
 
@@ -113,6 +125,8 @@ Press **New**, **Edit** or **Duplicate**. Profiles are saved in `Documents\Accio
 ```
 python -m accio "C:\reports" -p "profiles\Inflammatory CAA.json" -o results.xlsx
 python -m accio reports.xlsx --text-col "Report" --id-col "MRN" -p profile.json -o results.xlsx
+python -m accio reports.xlsx --text-col Findings --also-text Impression --id-col MRN --date-col "Exam date" ^
+    --exam-col Exam --exam-contains "MRI, MR head" --date-from 2020-01-01 --keep Ward --header-row 3 -p profile.json
 ```
 
 ## Privacy
