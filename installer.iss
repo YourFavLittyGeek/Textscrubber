@@ -1,7 +1,7 @@
 ﻿; Inno Setup script for Accio — builds Accio-Setup-<version>.exe from dist\Accio (PyInstaller output)
 #define AppVersion GetEnv("ACCIO_VERSION")
 #if AppVersion == ""
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.4.1"
 #endif
 
 [Setup]
