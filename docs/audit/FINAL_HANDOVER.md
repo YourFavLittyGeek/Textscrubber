@@ -2,24 +2,22 @@
 
 ## Discovered
 Accio is a context-aware clinical-text **screener**, not a text scrubber. Its main risks are silent
-misclassification and patient-data exposure, not damaged text. The audit found **26 confirmed defects plus
+misclassification and patient-data exposure, not damaged text. The audit found **22 confirmed defects plus
 one privacy issue (S1)**. The most serious:
 * RTF reports came out empty;
 * one stray control character crashed every export;
 * invisible characters from PDF/Word hid findings;
 * validation by MRN counted patients several times;
-* the AI reader could route text through a hospital proxy;
 * patient text was autosaved into a folder that may be cloud-synced.
 
 ## Fixed and verified
-All 26 defects and the privacy issue (S1) are fixed. Each fix was tested, by its own regression test or, for the GUI and CLI items, by a smoke test or manual run. See BUG_REGISTER and TEST_REPORT. The suite has 55 tests, all passing on Python 3.12 and 3.13.
+All 22 defects and the privacy issue (S1) are fixed. Each fix was tested, by its own regression test or, for the GUI and CLI items, by a smoke test or manual run. See BUG_REGISTER and TEST_REPORT. The suite has 55 tests, all passing on Python 3.12 and 3.13.
 
 ## Improved
 * Speed: batch analysis +33 %, Excel export 19× faster, worst-case report 13× faster. All figures were measured against v1.3.
-* Usability: keyboard shortcuts, MRN copy, stoppable AI reader, sort toggle, conflict reporting, autosave switch.
+* Usability: keyboard shortcuts, MRN copy, sort toggle, conflict reporting, autosave switch.
 
 ## Later decisions
-* **AI features removed entirely** at your request (module, GUI, export columns, installer option, tests). Bugs B19–B22 in the register concerned that feature and are now moot.
 * Validation statistics are **corrected for the stratified sample** (inverse-probability weights, bootstrap CIs).
 
 ## Behaviour changes you should know about

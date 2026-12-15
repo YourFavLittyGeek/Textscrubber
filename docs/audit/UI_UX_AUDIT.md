@@ -9,9 +9,9 @@ cards, light and dark themes. A full visual redesign would overturn that decisio
 |---|---|---|
 | Sidebar | Clear nav, theme switch, signature | **"Remember last session" switch** (privacy, S1) |
 | Analyze, steps 1–3 | Linear, matches the real task; column mapper only for spreadsheets | — |
-| Analyze, header | Open/Save project, AI reader, Open Excel | AI button becomes **"Stop AI reader"** while running; resets after errors (B21, B22) |
+| Analyze, header | Open/Save project, Open Excel | — |
 | Results table | Filter, search, double-click | **Enter** opens a report; **Ctrl+C** copies selected MRNs (to pull charts); **sort toggles** (B23); hint line lists shortcuts |
-| Report window | Highlighted text + evidence + AI verdict | Highlights now land correctly on text with invisible characters (B03) |
+| Report window | Highlighted text + evidence | Highlights now land correctly on text with invisible characters (B03) |
 | Single report | Paste and analyse, Ctrl+Enter | — |
 | Validate | Review sample → labels → statistics | Reviewer file no longer contains Accio's answers (B26); labels dialog reports **conflicting labels** (B24) |
 | Methods | Auto-generated paragraph, copy | — |
@@ -29,4 +29,4 @@ Enter open report · Ctrl+C copy MRNs · Ctrl+Enter analyse (Single report).
 ## Verified
 Screenshots under Xvfb: the analyze page (dark), the report window and the validate page (light) render with no
 clipped controls. The GUI smoke test drove the clipboard, sort toggle, Ctrl+3, opening a report, the
-AI-failure reset and the autosave switch (TEST_REPORT §3).
+and the autosave switch (TEST_REPORT §3).

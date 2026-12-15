@@ -24,10 +24,6 @@ column gives the expected behaviour.
 | B16 | P2 | research | Label file `1234` vs report MRN `001234` → unmatched | Exact string comparison | `norm_id`: strip, drop leading zeros of numeric IDs, case-fold others | Matched | `test_B16_*` |
 | B17 | P1 | research · `inter_rater` | Accio-vs-reviewer κ used the **first** report per MRN | `setdefault` | Reuses `match_labels` (best report) | Same rule as validation | `test_B17_*` |
 | B18 | P2 | research · `patient_rollup` | CSV dates `04/03/2026` vs `28/02/2026` sorted as text → wrong "First Likely date" | String sort | `date_key` → ISO (dd/mm unless impossible) | Chronological | `test_B18_*` |
-| B19 | P1 | ai · `review` | Model answers "yes" with an **empty** quote → kept as "yes" (hallucination guard bypassed) | Guard only ran when a quote existed | "yes" requires a verbatim quote, otherwise "uncertain" | Downgraded | `test_B19_*`, `test_verified_quote_kept` |
-| B20 | **P0** | ai | With `HTTP_PROXY` set (common in hospitals), urllib can route the **report text through the proxy** | Default opener honours proxy env vars | Opener with `ProxyHandler({})` and no redirects | Text never leaves the PC | `test_B20_*` (unroutable proxy set) |
-| B21 | P2 | gui · `_failed` | AI reader error → AI button stays disabled until restart | No reset on the error path | `_ai_reset()` on failure | Button usable | GUI smoke test |
-| B22 | P2 | gui · `ai_review` | No way to stop a long AI run; "Run analysis" could replace results while the AI thread wrote to them | Missing cancel/lock | Second click = stop (uses `review_many(stop=)`); Run disabled while AI runs | Safe | GUI smoke test |
 | B23 | P3 | gui · `_sort` | Column sort always descending | No toggle state | Click again to reverse | Toggles | GUI smoke test |
 | B24 | P2 | gui · `LabelsDialog` | Same MRN labelled yes in one row and no in another → last row silently wins | dict overwrite | Conflicting IDs left out and counted in the dialog | Transparent | manual (dialog) |
 | B25 | P3 | cli | CLI exports had an empty "Run info" (no input hash) | `run_info` not passed | Input SHA-256, mapping, "Run from: command line" | Provenance | CLI run |

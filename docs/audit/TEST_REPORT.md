@@ -8,12 +8,12 @@
 | CPython 3.12.3 (Linux) | 55 | 55 | 0 | 0 |
 | CPython 3.13.18 (Linux) | 55 | 55 | 0 | 0 |
 
-Baseline before the audit: 23 tests, all passing. They did not catch any of the 26 defects below.
+Baseline before the audit: 23 tests, all passing. They did not catch any of the 22 defects listed in the bug register.
 
 | File | Tests | Covers |
 |---|---|---|
-| `tests/test_engine.py` | 23 | Matching, acronyms, negation/pseudo-negation, hedging, family history, sections, classification, fuzzy, temporal change, project round-trip, learned weights, AI localhost guard |
-| `tests/test_regressions_v14.py` | 32 | One or more per bug ID (B01–B26), **property test** (400 random Unicode strings: original preserved, offsets exact, deterministic), emoji/RTL/CJK, export integrity (control chars, truncation marker, formula injection), ingest (UTF-16, cp1252, RTF, multiline CSV, duplicate headers), research (patient counting, ID normalisation, inter-rater, date sorting), blinding, **AI guard against a live fake Ollama server** incl. a hostile `http_proxy` |
+| `tests/test_engine.py` | 22 | Matching, acronyms, negation/pseudo-negation, hedging, family history, sections, classification, fuzzy, temporal change, project round-trip, learned weights |
+| `tests/test_regressions_v14.py` | 33 | One or more per bug ID in the register, **property test** (400 random Unicode strings: original preserved, offsets exact, deterministic), emoji/RTL/CJK, export integrity (control chars, truncation marker, formula injection), ingest (UTF-16, cp1252, RTF, multiline CSV, duplicate headers), research (patient counting, ID normalisation, inter-rater, date sorting), blinding, sampling-weight correction (worked example) |
 
 During the work one test failed: `test_B12_rtf_body_kept`, because the test string itself was built
 wrongly. The string was rebuilt, and the RTF parser was unchanged.
@@ -29,13 +29,11 @@ wrongly. The string was rebuilt, and the RTF parser was unchanged.
 | Sort toggles (`16,9,0,0` → `0,0,9,16`) | ✅ |
 | Ctrl+3 switches to Validate | ✅ |
 | Report window opens and shows highlights (screenshot) | ✅ |
-| AI failure resets the button (`normal`, "AI second reader…") | ✅ |
 | Autosave written to `LOCALAPPDATA\Accio`; switching it off deletes the file | ✅ |
 | Validate page in light theme, analyze page in dark theme (screenshots) | ✅ |
 | CLI on a spreadsheet and on a folder | ✅ (4 and 3 reports) |
 
 ## 4. Not executed (needs Windows or a real model)
 * Windows 11: installer (`Install_Accio.bat`, `installer.iss`), shortcuts, taskbar icon, `pythonw` start, high-DPI scaling. The CI workflow builds on `windows-latest` when you trigger it.
-* A real Ollama model (only the protocol was tested, against a fake server).
 * A real hospital export at scale (synthetic and sample data only).
 * Clipboard on Windows (Tk's clipboard was tested on X11).

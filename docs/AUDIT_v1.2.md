@@ -49,7 +49,6 @@ Together these make the result reproducible and auditable.
 ## 4. Recommendations for later versions (not built yet)
 
 **Methods / accuracy**
-1. **Local language-model second reader** (for example a small model running on the PC through Ollama): it would re-read only the *Possible* reports and give a structured yes/no with a quoted sentence. Nothing would leave the hospital, and it would target exactly the reports where rules are weakest.
 2. **Learned weights from the validation set**: logistic regression on concept presence, giving data-driven weights and thresholds. The profile would then cite "weights derived from n = 200 labelled reports".
 3. **Spelling tolerance**: fuzzy matching for typos ("microhemmorhage") with a distance limit.
 4. **Temporal reasoning**: separate *new*, *increased*, *stable* and *resolved* findings, for natural-history studies.

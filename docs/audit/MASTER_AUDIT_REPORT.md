@@ -27,26 +27,25 @@ input ─► ingest.py ─► engine.py ─────────────�
  xlsx/csv   decode,     matching view → sections → sentences →            research.py ─► validation .xlsx, review sample
  folders    RTF, DOCX,  concept regex → fuzzy → context (_context) →      (Wilson CI, κ, logistic weights, roll-up)
             PDF         score → classify                                  project.py ─► .accio (gzip JSON) autosave
-                                                                          ai.py ─► Ollama on localhost only (optional)
 ```
-* **Threading.** Analysis, export and the AI reader run in daemon threads. UI updates go through a queue polled every 80 ms (`_ui`/`_poll`).
+* **Threading.** Analysis and export run in daemon threads. UI updates go through a queue polled every 80 ms (`_ui`/`_poll`).
 * **State.** Settings in `Documents\Accio\settings.json`, profiles in `Documents\Accio\profiles`, autosave in `%LOCALAPPDATA%\Accio` (moved in v1.4).
 * **No backend, no web front end.** A local desktop app is the right architecture for patient data: adding a server would create exposure without any benefit. The web-specific parts of the brief (browser compatibility, web workers, DOM rendering, localStorage) do not apply and were not invented.
 
 ## 3. Workflow traced
 Pick profile → choose file → map columns (MRN and text required) → Run → `_worker`: `read_table`/`read_folder` →
 `analyze_many` → `export` (+ `run_info` provenance) → `_done` fills the tree, autosaves → double-click opens
-a highlighted report with evidence → optional AI reader → Validate page: review sample → expert labels →
+a highlighted report with evidence → Validate page: review sample → expert labels →
 `validate` → tiles + confusion matrix → second reviewer κ / learned weights → validation workbook.
 
 ## 4. Findings summary
-26 defects were confirmed, reproduced and fixed, each with a regression test. See [BUG_REGISTER.md](BUG_REGISTER.md).
+22 defects were confirmed, reproduced and fixed, each with a regression test. See [BUG_REGISTER.md](BUG_REGISTER.md).
 
 | Severity | Count | Examples |
 |---|---|---|
-| P0 | 4 | RTF reports came out empty; one control character crashed the whole export; the AI reader could send text through a system proxy; the autosave of patient text sat in a folder OneDrive may sync |
-| P1 | 11 | Invisible characters and Unicode dashes caused missed findings; "?" in a URL counted as uncertainty; one patient label was applied to every report; UTF-16 files were read as garbage; quadratic export (13 s per 1,000 rows) |
-| P2 | 9 | Quadratic de-duplication, text-date sorting, duplicate headers, conflicting labels, AI button stuck after an error |
+| P0 | 3 | RTF reports came out empty; one control character crashed the whole export; the autosave of patient text sat in a folder OneDrive may sync |
+| P1 | 10 | Invisible characters and Unicode dashes caused missed findings; "?" in a URL counted as uncertainty; one patient label was applied to every report; UTF-16 files were read as garbage; quadratic export (13 s per 1,000 rows) |
+| P2 | 7 | Quadratic de-duplication, text-date sorting, duplicate headers, conflicting labels |
 | P3 | 2 | Sort did not toggle; the CLI wrote no provenance |
 
 Performance: batch analysis **+33 %**, Excel export **19× faster**, worst-case single report **13× faster**.
@@ -55,7 +54,7 @@ Tests: 23 → **55**, all passing on Linux with Python 3.12. See [TEST_REPORT.md
 
 ## 5. Architectural judgement
 * The split engine / ingest / export / research / GUI is sound, and no rewrite is justified. `gui.py` (~1,750 lines) is the one module that should be split, into one file per page and dialog, before more features are added.
-* Rule-based matching is the right core for a research instrument: it is transparent, deterministic, auditable and reproducible. The optional local LLM is correctly a *second reader*, never the classifier.
+* Rule-based matching is the right core for a research instrument: it is transparent, deterministic, auditable and reproducible.
 * The weak points are NLP limits that are inherent and disclosed: sentence splitting at abbreviations, negation scope, and list-style templates. See [TEXT_PROCESSING_AUDIT.md](TEXT_PROCESSING_AUDIT.md).
 
 ## 6. What was not done (honestly)

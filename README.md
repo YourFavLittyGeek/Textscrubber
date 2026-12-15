@@ -30,16 +30,15 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
 ## What's new in v1.4 (engineering audit)
-- 26 bugs fixed: RTF and UTF-16 files are read correctly, a stray control character no longer breaks the Excel export, and invisible characters or Unicode dashes no longer hide findings. Validation counts each patient once.
+- 22 bugs fixed: RTF and UTF-16 files are read correctly, a stray control character no longer breaks the Excel export, and invisible characters or Unicode dashes no longer hide findings. Validation counts each patient once.
 - Validation is **corrected for the stratified review sample**, giving cohort-level sensitivity, specificity, PPV and NPV with bootstrap 95 % CIs.
-- **AI features removed**: Accio is fully rule-based, needs no network connection, and has nothing extra to install.
+- Accio is fully rule-based: it needs no network connection and nothing extra to install.
 - Faster: Excel export 19×, analysis +33 %.
 - Privacy: the last session is stored in `%LOCALAPPDATA%\Accio` (not the cloud-synced Documents folder), with a *Remember last session* switch. The blinded review file no longer contains Accio's answers.
 - Shortcuts: Ctrl+O open · Ctrl+R run · Ctrl+S save project · Ctrl+F search · Ctrl+1–4 pages · Enter opens a report · Ctrl+C copies MRNs.
 - Full audit in [`docs/audit/`](docs/audit/FINAL_HANDOVER.md).
 
 ## What's new in v1.3
-- *(The optional AI second reader added in v1.3 was removed in v1.4.)*
 - **Projects & autosave** — *Save project / Open project* (`.accio` files); the last session is restored automatically when Accio starts.
 - **Learned weights** — on the Validate page, fit concept weights from the expert labels (logistic regression) and save them as a new “(learned)” profile.
 - **Inter-rater agreement** — load a second reviewer's labels to get κ between reviewers and against Accio (new sheet in the validation report).

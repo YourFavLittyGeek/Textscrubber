@@ -41,9 +41,7 @@ random strings mixing ASCII, zero-width characters, soft hyphens, NBSP, en dashe
 
 ## Determinism and idempotence
 Analysis is a pure function of (text, profile): no randomness, no global state except a per-profile
-typo-lookup cache, which only memoises. The review-sample draw is seeded (2026). The AI reader uses
-temperature 0 and seed 42, but LLM output is not guaranteed to be bit-reproducible across model versions,
-so its model name is exported with every verdict.
+typo-lookup cache, which only memoises. The review-sample draw is seeded (2026).
 
 ## Regex denial of service
 All patterns are built from escaped literals and character classes with no nested quantifiers. The cue
