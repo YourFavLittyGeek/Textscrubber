@@ -14,15 +14,22 @@ AUTOSAVE_NAME = "last_session.accio"
 
 
 def save_project(path, results, profile, extra: dict | None = None):
-    data = {
+    head = {
         "accio_version": __version__, "saved": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
         "profile": profile.to_dict() if profile else None,
-        "results": [asdict(r) for r in results],
         **(extra or {}),
     }
+    head.pop("results", None)
     tmp = Path(str(path) + ".tmp")
+    # Streamed one result at a time so large runs never build the whole JSON in memory.
     with gzip.open(tmp, "wt", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False)
+        fh.write(json.dumps(head, ensure_ascii=False)[:-1])
+        fh.write(', "results": [' if head else '"results": [')
+        for i, r in enumerate(results):
+            if i:
+                fh.write(",")
+            fh.write(json.dumps(asdict(r), ensure_ascii=False))
+        fh.write("]}")
     tmp.replace(path)          # atomic: a crash never leaves a half-written project
     return path
 

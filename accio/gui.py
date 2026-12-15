@@ -1507,6 +1507,11 @@ class AccioApp(ctk.CTk):
                 raise PermissionError(f"Cannot write {out}.\nIs the file open in Excel? Close it and try again.")
             secs = (datetime.now() - t0).total_seconds()
             self._ui(self._done, results, out, secs)
+        except MemoryError:
+            traceback.print_exc()
+            self._ui(self._failed, MemoryError(
+                "The computer ran out of memory on this file.\n"
+                "Close other programs, turn off 'Include report text', or split the sheet and try again."))
         except Exception as e:
             traceback.print_exc()
             self._ui(self._failed, e)
@@ -1673,7 +1678,32 @@ class AccioApp(ctk.CTk):
         show_explanation(self.try_expl, r)
 
 
+def _setup_crash_log():
+    """The windowed exe has no console (sys.stderr is None), so errors vanished and the app just closed.
+    Send them to %LOCALAPPDATA%\\Accio\\accio.log instead, including hard crashes (faulthandler)."""
+    import faulthandler
+    try:
+        d = session_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        log = open(d / "accio.log", "a", encoding="utf-8", buffering=1)
+    except Exception:
+        return
+    if sys.stderr is None:
+        sys.stderr = log
+    if sys.stdout is None:
+        sys.stdout = log
+    log.write(f"\n--- Accio started {datetime.now():%Y-%m-%d %H:%M:%S} ---\n")
+    faulthandler.enable(file=log)
+
+    def hook(*a):
+        traceback.print_exception(*a, file=log)
+    sys.excepthook = hook
+    threading.excepthook = lambda args: traceback.print_exception(
+        args.exc_type, args.exc_value, args.exc_traceback, file=log)
+
+
 def main():
+    _setup_crash_log()
     if sys.platform.startswith("win"):
         try:
             import ctypes

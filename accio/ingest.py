@@ -140,7 +140,8 @@ def sheet_names(path: str | Path) -> list[str]:
     return names
 
 
-def _table_rows(path: Path, sheet=None, limit=None):
+def _iter_rows(path: Path, sheet=None):
+    """Stream rows (lists) from a CSV or Excel sheet without holding the whole sheet in memory."""
     if path.suffix.lower() == ".csv":
         txt = decode_bytes(path.read_bytes())
         try:
@@ -148,18 +149,25 @@ def _table_rows(path: Path, sheet=None, limit=None):
         except csv.Error:
             dialect = csv.excel
         # read from a stream, not splitlines(): report cells contain line breaks inside quotes
-        rows = list(csv.reader(io.StringIO(txt, newline=""), dialect))
-        return rows[:limit] if limit else rows
+        yield from csv.reader(io.StringIO(txt, newline=""), dialect)
+        return
     from openpyxl import load_workbook
     wb = load_workbook(path, read_only=True, data_only=True)
-    ws = wb[sheet] if sheet else wb.worksheets[0]
-    rows = []
-    for r in ws.iter_rows(values_only=True):
-        rows.append(list(r))
-        if limit and len(rows) >= limit:
-            break
-    wb.close()
-    return rows
+    try:
+        ws = wb[sheet] if sheet else wb.worksheets[0]
+        for r in ws.iter_rows(values_only=True):
+            yield list(r)
+    finally:
+        wb.close()
+
+
+def _table_rows(path: Path, sheet=None, limit=None):
+    from itertools import islice
+    it = _iter_rows(Path(path), sheet)
+    try:
+        return list(islice(it, limit) if limit else it)
+    finally:
+        it.close()
 
 
 def _fmt(v):
@@ -209,10 +217,11 @@ def guess_mapping(header, data):
 def read_table(path, text_col, id_col=None, sheet=None, accession_col=None, date_col=None):
     """Yield (id, source, text, meta) from a spreadsheet, one report per row."""
     path = Path(path)
-    rows = _table_rows(path, sheet)
-    if not rows:
+    rows = _iter_rows(path, sheet)
+    first = next(rows, None)
+    if first is None:
         return
-    header = _header_names(rows[0])
+    header = _header_names(first)
     idx = {name: (header.index(col) if col and col in header else None)
            for name, col in (("text", text_col), ("MRN", id_col), ("Accession", accession_col),
                              ("Report date", date_col))}
@@ -223,7 +232,7 @@ def read_table(path, text_col, id_col=None, sheet=None, accession_col=None, date
     def cell(r, i):
         return _fmt(r[i]) if i is not None and i < len(r) else ""
 
-    for n, r in enumerate(rows[1:], start=2):
+    for n, r in enumerate(rows, start=2):
         text = r[ti] if ti < len(r) else None
         if text is None or str(text).strip() == "":
             continue

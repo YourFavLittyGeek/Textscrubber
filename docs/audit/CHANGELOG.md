@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1 — large spreadsheets (2026-12-15)
+### Fixed: app closed without a message on large Excel files
+* Cause: the Excel export built the whole workbook in memory (≈3.5 GB for 50,000 reports), so Windows ended the app. The windowed app had no console, so the error was never shown.
+* Export now streams rows to disk (openpyxl write-only): peak memory for 50,000 reports drops from 3,461 MB to about 560 MB. The sheets, colours, filters, chart and highlighted text are unchanged.
+* Sheets are read row by row instead of loaded whole; the saved session is written one result at a time.
+* Out-of-memory now shows a clear message instead of closing.
+* Crash log: errors and hard crashes go to `%LOCALAPPDATA%\Accio\accio.log`.
+
 ## 1.4.0 — engineering audit (2026-12-14)
 ### Validation corrected for the stratified sample
 * Each labelled case is weighted by cohort count / labelled count of its Accio class (inverse-probability weighting). Sensitivity, specificity, PPV and NPV are estimated for the whole cohort, with stratified-bootstrap 95 % CIs (1,000 resamples, seed 2026).
