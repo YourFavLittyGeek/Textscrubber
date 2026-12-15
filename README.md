@@ -14,8 +14,6 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Windows installer* → *Accio-Windows* download.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
-- **Optional box "Install the local AI second reader"** downloads and installs Ollama (free, about 1 GB) silently.
-- The AI model (about 5 GB) is downloaded **from inside Accio** the first time you press *AI second reader…*, with a progress bar. Accio also starts Ollama automatically when it is installed.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
 
 ### Alternative: from the source folder (needs Python)
@@ -32,14 +30,16 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
 ## What's new in v1.4 (engineering audit)
-- 26 bugs fixed: RTF and UTF-16 files are read correctly, a stray control character no longer breaks the Excel export, and invisible characters or Unicode dashes no longer hide findings. Validation counts each patient once. The AI reader ignores proxies.
+- 26 bugs fixed: RTF and UTF-16 files are read correctly, a stray control character no longer breaks the Excel export, and invisible characters or Unicode dashes no longer hide findings. Validation counts each patient once.
+- Validation is **corrected for the stratified review sample**, giving cohort-level sensitivity, specificity, PPV and NPV with bootstrap 95 % CIs.
+- **AI features removed**: Accio is fully rule-based, needs no network connection, and has nothing extra to install.
 - Faster: Excel export 19×, analysis +33 %.
 - Privacy: the last session is stored in `%LOCALAPPDATA%\Accio` (not the cloud-synced Documents folder), with a *Remember last session* switch. The blinded review file no longer contains Accio's answers.
 - Shortcuts: Ctrl+O open · Ctrl+R run · Ctrl+S save project · Ctrl+F search · Ctrl+1–4 pages · Enter opens a report · Ctrl+C copies MRNs.
 - Full audit in [`docs/audit/`](docs/audit/FINAL_HANDOVER.md).
 
 ## What's new in v1.3
-- **AI second reader (optional, offline)** — a local model via [Ollama](https://ollama.com) reads the *Possible* reports and adds AI verdict / confidence / evidence columns. Only `localhost` is allowed, and a "yes" is kept only if the model quotes text that is really in the report.
+- *(The optional AI second reader added in v1.3 was removed in v1.4.)*
 - **Projects & autosave** — *Save project / Open project* (`.accio` files); the last session is restored automatically when Accio starts.
 - **Learned weights** — on the Validate page, fit concept weights from the expert labels (logistic regression) and save them as a new “(learned)” profile.
 - **Inter-rater agreement** — load a second reviewer's labels to get κ between reviewers and against Accio (new sheet in the validation report).

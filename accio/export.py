@@ -105,10 +105,8 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
                     "Concepts found", "Key evidence", "Negated mentions"]
     widths = [16] * len(first) + [24, 14, 8, 12, 40, 70, 40]
     cls_col = len(first) + 2
-    ai_keys = [k for k in ("AI verdict", "AI confidence", "AI evidence", "AI model")
-               if any(k in r.meta for r in results)]
-    cols += ["Change over time"] + ai_keys
-    widths += [22] + [12, 10, 60, 14][:len(ai_keys)]
+    cols += ["Change over time"]
+    widths += [22]
     if include_text:
         cols.append("Report (highlighted)")
         widths.append(90)
@@ -124,7 +122,7 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         changes = ", ".join(dict.fromkeys(f"{h.concept}: {h.change}" for h in r.hits if h.change and not h.negated))
         row = ids + [r.source, r.classification, r.score,
                "Yes" if r.requirement_met else "No", concepts, evidence[:MAX_CELL], negated[:MAX_CELL],
-               changes] + [r.meta.get(k, "") for k in ai_keys]
+               changes]
         _append(ws, row)
         rown = ws._current_row
         if include_text:

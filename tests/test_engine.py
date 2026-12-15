@@ -119,10 +119,6 @@ class V13(unittest.TestCase):
         self.assertEqual(summary["n"], 20)
         self.assertTrue(d["name"].endswith("(learned)"))
 
-    def test_ai_localhost_only(self):
-        from accio import ai
-        with self.assertRaises(ValueError):
-            ai.status("http://example.com:11434")
 
 
 if __name__ == "__main__":

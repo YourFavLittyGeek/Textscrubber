@@ -1,6 +1,8 @@
 # Changelog
 
 ## 1.4.0 — engineering audit (2026-12-14)
+### AI features removed
+* The optional local AI second reader (Ollama) is gone: the `ai` module, its button and column, the AI columns in Excel, the installer's Ollama option, the methods sentence and its 8 tests. Accio is now purely rule-based, opens no network connections and needs nothing extra installed. Old project files still open (any AI values in them are ignored).
 ### Validation corrected for the stratified sample
 * Each labelled case is weighted by cohort count / labelled count of its Accio class (inverse-probability weighting). Sensitivity, specificity, PPV and NPV are estimated for the whole cohort, with stratified-bootstrap 95 % CIs (1,000 resamples, seed 2026).
 * Validate page: "Correct for sampling" switch (on by default); the confusion matrix shows estimated cohort counts.

@@ -18,6 +18,10 @@ All 26 defects and the privacy issue (S1) are fixed. Each fix was tested, by its
 * Speed: batch analysis +33 %, Excel export 19× faster, worst-case report 13× faster. All figures were measured against v1.3.
 * Usability: keyboard shortcuts, MRN copy, stoppable AI reader, sort toggle, conflict reporting, autosave switch.
 
+## Later decisions
+* **AI features removed entirely** at your request (module, GUI, export columns, installer option, tests). Bugs B19–B22 in the register concerned that feature and are now moot.
+* Validation statistics are **corrected for the stratified sample** (inverse-probability weights, bootstrap CIs).
+
 ## Behaviour changes you should know about
 1. **Validation numbers can change** if your label file uses MRNs and patients have several reports. They are now patient-level (one row per patient, best report), which is the correct unit for a patient label. Re-run any validation done with v1.2/v1.3.
 2. Findings next to "?" in another sentence or a URL, or after "… and there is", now score full points. A handful of reports may move from Possible to Likely.

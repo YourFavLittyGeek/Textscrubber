@@ -20,7 +20,6 @@ from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Pr
 from .export import export, export_review, export_validation
 from .research import inter_rater, learn_weights, parse_label, review_sample, sha256_file, validate
 from .project import AUTOSAVE_NAME, load_project, save_project
-from . import ai
 from .ingest import guess_mapping, read_folder, read_table, sheet_names, table_preview
 
 SHORT_VERSION = ".".join(__version__.split(".")[:2])
@@ -382,10 +381,6 @@ def show_explanation(w: tk.Text, result):
         w.insert("end", f" {h.term} ", hit_tag(h))
         ch = f" · {h.change}" if h.change else ""
         w.insert("end", f"   {h.status} · {h.section}{ch} · {h.contribution:+g} pts\n", "muted")
-    if result.meta.get("AI verdict"):
-        w.insert("end", f"\nAI second reader ({result.meta.get('AI model', '')}): ", "h1")
-        w.insert("end", f"{result.meta['AI verdict']} · confidence {result.meta.get('AI confidence', '—')}\n")
-        w.insert("end", f"“{result.meta.get('AI evidence', '')}”\n", "muted")
     w.configure(state="disabled")
 
 
@@ -413,9 +408,7 @@ def methods_text(prof: Profile) -> str:
         + f"Temporal descriptors (new, increased, decreased, stable, resolved) were recorded for each mention. "
         f"Each concept contributed once per report (its highest-weighted mention). "
         f"Reports scoring ≥ {prof.likely_threshold:g} were classified as Likely, ≥ {prof.possible_threshold:g} "
-        f"as Possible, and otherwise as Unlikely.{req} Where used, a locally run large language model "
-        f"(via Ollama, without data leaving the computer) acted as a second reader for reports classified as "
-        f"Possible; its verdict was accepted only with a verbatim supporting quote from the report."
+        f"as Possible, and otherwise as Unlikely.{req}"
     )
 
 
@@ -961,8 +954,6 @@ class AccioApp(ctk.CTk):
         self.open_btn = ghost_button(hdr, "Open Excel results", lambda: open_path(self.last_output), width=150,
                                      state="disabled")
         self.open_btn.pack(side="right")
-        self.ai_btn = ghost_button(hdr, "AI second reader…", self.ai_review, width=150, state="disabled")
-        self.ai_btn.pack(side="right", padx=(0, 8))
         ghost_button(hdr, "Save project", self.save_project_as, width=110).pack(side="right", padx=(0, 8))
         ghost_button(hdr, "Open project", self.open_project, width=110).pack(side="right", padx=(0, 8))
 
@@ -1065,8 +1056,8 @@ class AccioApp(ctk.CTk):
         self.search.pack(side="right")
         self.search.bind("<KeyRelease>", lambda e: self._fill_tree())
         hline(res)
-        cols = ("MRN", "Accession", "Report date", "Classification", "Score", "AI", "Concepts found")
-        frame, self.tree = make_tree(res, cols, (130, 140, 120, 120, 70, 90, 480))
+        cols = ("MRN", "Accession", "Report date", "Classification", "Score", "Concepts found")
+        frame, self.tree = make_tree(res, cols, (130, 140, 130, 130, 70, 540))
         frame.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         for c in cols:
             self.tree.heading(c, text=c, command=lambda c=c: self._sort(c))
@@ -1541,7 +1532,6 @@ class AccioApp(ctk.CTk):
         self.status.configure(text=f"Done — {n:,} reports in {secs:.1f} s · saved to {out} · "
                                    "double-click a row to read the report.")
         self._fill_tree()
-        self.ai_btn.configure(state="normal")
         self._autosave()
 
     # ------------------------------------------------------------ keyboard
@@ -1612,97 +1602,8 @@ class AccioApp(ctk.CTk):
                                    f"{len(data['results']):,} reports (saved {data.get('saved', '')}, profile "
                                    f"“{(data.get('profile') or {}).get('name', '?')}”). Double-click a row to read it.")
 
-    # ------------------------------------------------------------ AI second reader
-    def ai_review(self):
-        if getattr(self, "_ai_running", False):          # second click = stop after the current report
-            self._ai_stop = True
-            self.ai_btn.configure(text="Stopping…", state="disabled")
-            return
-        prof = self.current_profile()
-        host = self.settings.get("ai_host", ai.DEFAULT_HOST)
-        want = self.settings.get("ai_model", ai.DEFAULT_MODEL)
-        self.status.configure(text="Starting the local AI reader…")
-        self.update_idletasks()
-        try:
-            models = ai.ensure_running(host)
-        except FileNotFoundError:
-            if messagebox.askyesno(APP_NAME, "The AI second reader needs Ollama, a free program that runs AI "
-                                             "models on this computer.\n\nThe Accio installer can install it "
-                                             "(tick “Install the local AI reader”), or download it now from "
-                                             "ollama.com.\n\nOpen the download page?"):
-                import webbrowser
-                webbrowser.open("https://ollama.com/download/windows")
-            return
-        except Exception as e:
-            return messagebox.showerror(APP_NAME, f"Could not start the local AI reader:\n{e}")
-        if want not in models and not any(m.split(":")[0] == want.split(":")[0] for m in models):
-            if messagebox.askyesno(APP_NAME, f"Download the AI model “{want}” now?\n\nAbout 5 GB, one time "
-                                             "only. Only the model is downloaded — no report data is sent."):
-                self._pull_model(want, host)
-            return
-        want = self.settings.get("ai_model", ai.DEFAULT_MODEL)
-        model = want if want in models else next(m for m in models if m.split(":")[0] == want.split(":")[0])
-        n = sum(r.classification == "Possible" for r in self.results)
-        if not n:
-            return messagebox.showinfo(APP_NAME, "There are no Possible reports to review.")
-        if not messagebox.askyesno(APP_NAME, f"Ask the local model “{model}” to read the {n:,} Possible reports?\n\n"
-                                             "This can take several seconds per report. Accio's own classification "
-                                             "is not changed; the AI verdict is added as extra columns."):
-            return
-        self._ai_running, self._ai_stop = True, False
-        self.ai_btn.configure(text="Stop AI reader")
-        self.run_btn.configure(state="disabled")
-
-        def work():
-            def prog(i, total):
-                self._ui(lambda: self.status.configure(text=f"AI second reader: {i:,} of {total:,}…"))
-            try:
-                ai.review_many(self.results, prof, model=model, host=host, progress=prog,
-                               stop=lambda: self._ai_stop)
-                if self.last_output:
-                    export(self.results, prof, self.last_output, include_text=getattr(self, "inc_text", True),
-                           run_info=getattr(self, "run_info", None))
-                self._ui(self._ai_done)
-            except Exception as e:
-                traceback.print_exc()
-                self._ui(self._failed, e)
-        threading.Thread(target=work, daemon=True).start()
-
-    def _pull_model(self, model, host):
-        self.ai_btn.configure(state="disabled", text="Downloading model…")
-        self.progress.set(0)
-
-        def work():
-            def prog(done, total, msg):
-                if total:
-                    self._ui(lambda: (self.progress.set(done / total), self.status.configure(
-                        text=f"Downloading AI model {model}: {done / 1e9:.2f} of {total / 1e9:.2f} GB")))
-            try:
-                ai.pull(model, host, prog)
-                self._ui(lambda: (self.ai_btn.configure(state="normal", text="AI second reader…"),
-                                  self.status.configure(text=f"AI model {model} ready — press "
-                                                             "“AI second reader…” to start.")))
-            except Exception as e:
-                self._ui(lambda: (self.ai_btn.configure(state="normal", text="AI second reader…"),
-                                  messagebox.showerror(APP_NAME, f"Model download failed:\n{e}")))
-        threading.Thread(target=work, daemon=True).start()
-
-    def _ai_reset(self):
-        self._ai_running = False
-        self.ai_btn.configure(state="normal" if self.results else "disabled", text="AI second reader…")
-        self.run_btn.configure(state="normal")
-
-    def _ai_done(self):
-        self._ai_reset()
-        self._fill_tree()
-        self._autosave()
-        self.status.configure(text="AI second reader finished — see the AI column"
-                                   + (" (Excel file updated)." if self.last_output else "."))
-
     def _failed(self, e):
         self._reset_run()
-        if getattr(self, "_ai_running", False):     # the AI button used to stay disabled after an error
-            self._ai_reset()
         self.status.configure(text="Failed.")
         messagebox.showerror(APP_NAME, str(e))
 
@@ -1718,7 +1619,7 @@ class AccioApp(ctk.CTk):
                 continue
             concepts = ", ".join(f"{k} ({v:+g})" for k, v in r.found.items())
             vals = (r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.meta.get("Report date", ""),
-                    r.classification, f"{r.score:g}", r.meta.get("AI verdict", ""), concepts)
+                    r.classification, f"{r.score:g}", concepts)
             if q and not any(q in str(v).lower() for v in vals):
                 continue
             self.tree.insert("", "end", iid=str(i), values=vals, tags=(r.classification,))

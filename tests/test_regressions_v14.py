@@ -3,13 +3,10 @@ Each test names its bug ID."""
 import codecs
 import csv
 import json
-import os
 import random
 import tempfile
-import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from accio.engine import Profile, analyze, analyze_many, matching_view
@@ -259,90 +256,6 @@ class Research(unittest.TestCase):
         rs = analyze_many([("x", "", "IMPRESSION: CAA-related inflammation. Vasogenic edema, microbleeds.",
                             {"MRN": "9", "Report date": d}) for d in ("04/03/2026", "28/02/2026")], P)
         self.assertEqual(patient_rollup(rs)[0]["First Likely date"], "28/02/2026")
-
-
-class _Fake(BaseHTTPRequestHandler):
-    reply = {}
-
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        body = json.dumps({"models": [{"name": "llama3.1:8b"}]}).encode()
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path == "/api/pull":
-            self.send_response(200)
-            self.end_headers()
-            for d in ({"status": "pulling", "total": 100, "completed": 40},
-                      {"status": "pulling", "total": 100, "completed": 100}, {"status": "success"}):
-                self.wfile.write((json.dumps(d) + "\n").encode())
-            return
-        body = json.dumps({"message": {"content": json.dumps(_Fake.reply)}}).encode()
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(body)
-
-
-class AIGuard(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.srv = HTTPServer(("127.0.0.1", 0), _Fake)
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.host = f"http://127.0.0.1:{cls.srv.server_port}"
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
-
-    def test_B19_yes_without_quote_is_downgraded(self):
-        from accio import ai
-        _Fake.reply = {"answer": "yes", "quote": "", "confidence": 90}
-        self.assertEqual(ai.review("Vasogenic edema.", "q", host=self.host)["AI verdict"], "uncertain")
-
-    def test_verified_quote_kept(self):
-        from accio import ai
-        _Fake.reply = {"answer": "yes", "quote": "vasogenic  edema", "confidence": 90}
-        self.assertEqual(ai.review("Vasogenic edema.", "q", host=self.host)["AI verdict"], "yes")
-
-    def test_B20_system_proxy_is_ignored(self):
-        from accio import ai
-        _Fake.reply = {"answer": "no", "quote": "", "confidence": 50}
-        old = os.environ.get("http_proxy")
-        os.environ["http_proxy"] = "http://203.0.113.1:9"     # unroutable: would fail if used
-        try:
-            self.assertEqual(ai.review("x", "q", host=self.host, timeout=5)["AI verdict"], "no")
-        finally:
-            if old is None:
-                os.environ.pop("http_proxy", None)
-            else:
-                os.environ["http_proxy"] = old
-
-    def test_pull_reports_progress(self):
-        from accio import ai
-        seen = []
-        self.assertTrue(ai.pull("llama3.1:8b", self.host, lambda d, t, m: seen.append((d, t))))
-        self.assertIn((40, 100), seen)
-
-    def test_ensure_running_when_server_up(self):
-        from accio import ai
-        self.assertEqual(ai.ensure_running(self.host), ["llama3.1:8b"])
-
-    def test_ensure_running_not_installed(self):
-        from accio import ai
-        from unittest import mock
-        with mock.patch.object(ai, "find_ollama", return_value=None):
-            with self.assertRaises(FileNotFoundError):
-                ai.ensure_running("http://127.0.0.1:9", wait=1)
-
-    def test_remote_host_refused(self):
-        from accio import ai
-        with self.assertRaises(ValueError):
-            ai.review("x", "q", host="http://10.0.0.5:11434")
 
 
 if __name__ == "__main__":
