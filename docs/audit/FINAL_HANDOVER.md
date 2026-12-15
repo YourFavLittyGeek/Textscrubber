@@ -33,5 +33,5 @@ All 22 defects and the privacy issue (S1) are fixed. Each fix was tested, by its
 * `gui.py` should be split into modules before large new features.
 
 ## Repository state
-* Work is on the local branch **`accio-v1.4-engineering`**, branched from `claude/festive-euler-l0h68q` @ `caeb777`. No user work was overwritten. Files were staged explicitly.
-* **Not pushed and not merged**, because your brief said not to push without authorisation.
+* All work is committed and pushed to the development branch; `main` is unchanged (nothing merged).
+* Every push to the development branch builds and tests the Windows installer automatically (GitHub Actions).
