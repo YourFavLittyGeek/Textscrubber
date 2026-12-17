@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0 — audit, repair and validation (release candidate, 2026-12-17)
+* Data integrity: missing MRN never merges patients; duplicates marked by default with confirmed/flag rules; explicit date format with ambiguous/invalid statuses; unreadable documents listed as not analysed.
+* NLP context: other-person scope, "cannot exclude" scope, unambiguous fuzzy matching, nested terms kept as evidence (0 points).
+* Statistics: patient-level review sample, small-n warnings, patient-grouped cross-validation for learned weights.
+* Measurements: per-value evidence sheet; part sizes ("4 mm neck") no longer taken as the lesion size; reference set.
+* Privacy: opt-in pseudonymisation with separate linkage key; privacy rows in Run info.
+* CLI shares the GUI pipeline (`--date-order`, `--duplicates mark`, `--pseudonymize`). CI runs pyflakes and pytest (122 passed, 1 expected failure). See AUDIT_REBUILD_1.8.md.
+
 ## 1.7.0 — follow each aneurysm by location (2026-12-17)
 * Measurements can have `locations` (label → terms) and `midline` labels. Each value is linked to the location in the same clause, else the nearest in the sentence, else the previous sentence; side from left/right/L/R/bilateral before or after the artery. Pronoun follow-on sentences ("It measures 5 mm") are measured.
 * List style ("right MCA 6 mm; ACOM 3 mm") supported; sizes of other findings at the same artery ("MCA infarct 20 mm") are not taken.

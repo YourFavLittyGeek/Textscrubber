@@ -1,0 +1,7 @@
+# Versions the 1.8.0 test suite was run against (used as constraints in CI: pip install -c requirements-lock.txt)
+openpyxl==3.1.5
+et_xmlfile==2.0.0
+pypdf==7.4.0
+customtkinter==6.0.0
+darkdetect==0.8.0
+packaging==24.0

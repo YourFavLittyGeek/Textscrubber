@@ -1,4 +1,4 @@
-# Accio v1.2
+# Accio v1.8.0
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -29,6 +29,18 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
+## What's new in v1.8 (audit release)
+- **Patients are never merged by accident.** A report without an MRN is its own patient: it is never grouped, de-duplicated or followed up with another report. Its rows show *(no MRN)*.
+- **Duplicates are marked by default, not removed.** Only *confirmed* duplicates can be removed: an identical file, the same patient + date + text, an earlier version with the same accession (same patient), or a same-day report contained in a later one. Identical text on another date, in another patient, or with a missing MRN is only flagged in a *Duplicate check* column.
+- **Dates are never guessed.** Choose *Dates are: Auto / Day first / Month first* on the column screen. In Auto, a date such as 04/03/2026 that the column does not settle is marked *ambiguous* and excluded from date filters and follow-up order; impossible dates (31/02) are *invalid*. Excel serial numbers are converted. The original value is kept beside the normalised date, with a *Date status* column.
+- **Unreadable documents are never classified.** Empty, scanned (image-only), password-protected, unsupported or corrupt files are listed on a *Not analysed* sheet and counted in the patient flow instead of being scored as Unlikely.
+- **Context fixes.** "Father had CAA; patient has cSS": the cSS is the patient's. "Cannot exclude" only affects the finding it refers to. A typo is corrected only when one concept is the clear closest match. A term inside a longer term of another concept is listed as evidence with 0 points (scoring unchanged).
+- **Validation.** The review sample now takes one report per patient (their highest-ranked), which is the same unit validation uses with MRN labels; validation lists small-number warnings; learned weights report a cross-validated estimate with each patient's reports kept in one fold.
+- **Measurements** have a *Measurement evidence* sheet (value, unit, location, where the location came from, the sentence). "1.2 cm aneurysm with a 4 mm neck" now gives 12 mm, not 4.
+- **Privacy.** *Run info* lists what identifying data the workbook holds. Optional *pseudonymise* (Options…, or `--pseudonymize`) replaces MRN and accession by codes and writes the link to a separate *linkage key* file; off by default, the MRN stays in the export. Accio does not claim regulatory compliance; check exports before sharing.
+- Command line: `--date-order auto|day-first|month-first`, `--duplicates mark|remove|keep` (default mark), `--pseudonymize`; documents that could not be read are printed.
+- Development: `pip install -r requirements-dev.txt`, then `python -m pytest tests` (CI runs pyflakes and the full pytest suite).
+
 ## What's new in v1.7
 - **Each aneurysm followed separately, by artery and side.** In a report such as "Right MCA aneurysm 8 mm, ACOM aneurysm 3 mm and a new left PCOM aneurysm 2 mm", every size is linked to its own location, and the **Follow-up** sheet has one row per aneurysm (e.g. *Left MCA 4 → 6 → 8 mm, Increased*; *ACOM 2 → 2 mm, Stable*; *Right PCOM, new after the first report*).
   - The artery is taken from the same part of the sentence as the size, then from the rest of the sentence, then from the previous sentence ("Aneurysm of the right PCOM. It measures 5 mm.").
@@ -47,7 +59,7 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
   - the same accession number with different text: an edited or addended version, the longest is kept;
   - the same patient and date where one report is contained in the other: an earlier version.
   
-  Choose **Remove** (listed on a *Duplicates removed* sheet), **Mark** (a *Duplicate* column; not counted per patient) or **Keep all**. The same MRN on a different date is follow-up, never a duplicate.
+  Choose **Mark** (default since 1.8; a *Duplicate* column; not counted per patient), **Remove** (confirmed duplicates only, listed on a *Duplicates removed* sheet) or **Keep all**. The same MRN on a different date is follow-up, never a duplicate.
 - **Several profiles in one run** (Options…): each extra profile's class and score in Results, plus a *Profiles compared* sheet.
 - **Study summary** sheet: patient flow (rows read → skipped → filtered → duplicates → analysed → patients by class), a characteristics table by patient class (median [IQR]) and a methods paragraph.
 - **De-identified export** (Options…): names after titles or labels, dates, phone numbers, e-mails, postcodes and long ID numbers in the report text become [NAME], [DATE]…; the MRN column is kept. Pattern rules cannot catch everything: check before sharing.
