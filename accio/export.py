@@ -590,7 +590,7 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     de-identification to the report text (it cannot catch everything)."""
     from .dates import date_key
     from .eligibility import POLICY_TEXT, eligible
-    from .research import cohort_fingerprint, patient_key, review_id
+    from .research import MAPPING_DIGEST, cohort_fingerprint, mapping_digest, patient_key, review_id
     if not design:
         raise ReviewExportError("A review workbook needs the sampling design (sampling_design()).")
     unit = design.get("Unit")
@@ -700,8 +700,10 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         _append(pr, row)
         for c in pr[pr._current_row]:
             c.alignment = Alignment(vertical="top", wrap_text=True)
+    design[MAPPING_DIGEST] = mapping_digest(design["Design ID"], design.get("Cohort fingerprint"), unit, crosswalk)
     ab = wb.create_sheet("About")
     _append(ab, ["Design ID", design["Design ID"]])
+    _append(ab, [MAPPING_DIGEST, design[MAPPING_DIGEST]])
     _append(ab, ["Match labels on", "Review ID"])
     _append(ab, ["How to label", "Follow the Protocol sheet. " + (
         "Read every report of the patient on the Reports sheet, then give ONE label per patient on the Patient "

@@ -308,9 +308,12 @@ def read_design(key_path):
         elif len(row) > 1 and row[1] is not None:
             d.setdefault(str(row[0]), str(row[1]))
     d["sampled"], d["strata"] = sampled, strata
-    d["crosswalk"] = {}
+    d["crosswalk"], d["crosswalk_rows"] = {}, []
     if "Crosswalk" in wb.sheetnames:
         rows = list(wb["Crosswalk"].iter_rows(values_only=True))
+        head = [str(h) for h in rows[0]] if rows else []
+        for row in rows[1:]:
+            d["crosswalk_rows"].append({h: ("" if v is None else str(v)) for h, v in zip(head, row)})
         for row in rows[1:]:
             shown, internal = row[0], row[1]
             if shown and internal and not row[3]:          # patient rows; report rows carry a Report ID shown
@@ -320,8 +323,96 @@ def read_design(key_path):
     return d
 
 
+class KeyMismatchError(ValueError):
+    """The key file cannot be proven to belong to the reviewer workbook: no label may be translated."""
+
+
+MAPPING_DIGEST = "Mapping digest"
+
+
+def _sha(obj) -> str:
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:24].upper()
+
+
+def mapping_digest(design_id, fingerprint, unit, rows) -> str:
+    """SHA-256 over the design identity and the review-code mapping (code shown -> internal review ID, report code
+    -> report). Written to BOTH the reviewer workbook (About) and the key file. Order-independent.
+    Threat model: detects an accidental mismatch (key of another project, cohort or design; edited or truncated
+    mapping). It is an unkeyed digest, so it does NOT protect against someone who deliberately edits both files."""
+    m = sorted([str(r.get("Review ID shown") or ""), str(r.get("Review ID") or ""), str(r.get("Report ID shown") or ""),
+                str(r.get("Report") or "")] for r in rows)
+    return _sha({"design": str(design_id), "fingerprint": str(fingerprint), "unit": str(unit), "mapping": m})
+
+
+def review_codes(design):
+    """{normalised code shown to the reviewer: internal review ID} for the units the reviewer labels."""
+    out = {}
+    for row in design.get("crosswalk_rows", []):
+        shown, internal, rep = row.get("Review ID shown"), row.get("Review ID"), row.get("Report ID shown")
+        if shown and internal and (not rep or rep == shown):
+            out[norm_id(shown)] = str(internal)
+    return out
+
+
+def translate_verified(labels, design, workbook):
+    """Labels keyed by the codes of a reviewer workbook -> internal review IDs, ONLY when the key file is proven
+    to belong to that workbook. workbook: {"Design ID", "Mapping digest", "ids": every ID in the workbook's ID
+    column, labelled or not}. Raises KeyMismatchError (nothing translated) when:
+    the key has no mapping provenance or was edited (recomputed digest differs); the workbook and key carry
+    different Design IDs or mapping digests; the workbook has duplicate, unknown or missing review IDs; or a
+    label is for a code that is not in the mapping. Legacy (1.8.4 and older) MRN-based pairs - neither file has
+    a mapping digest and the key has no codes - are returned unchanged (there is nothing to translate)."""
+    wb_digest = str(workbook.get(MAPPING_DIGEST) or "")
+    key_digest = str(design.get(MAPPING_DIGEST) or "")
+    rows = design.get("crosswalk_rows", [])
+    codes_in_key = any(r.get("Review ID shown") != r.get("Review ID") for r in rows)
+    if not wb_digest and not key_digest:
+        if codes_in_key:
+            raise KeyMismatchError("The key file maps review codes but carries no mapping provenance (made by a "
+                                   "1.8.5 release candidate). Draw and export a new review sample.")
+        return dict(labels)                                    # legacy MRN-based workbook: IDs are the IDs
+    if not wb_digest:
+        raise KeyMismatchError("The reviewer workbook has no mapping digest on its About sheet, but the key file "
+                               "has one: they were not exported together.")
+    if not key_digest or not rows:
+        raise KeyMismatchError("The key file has no mapping provenance (Mapping digest / Crosswalk): it is not the "
+                               "key of this reviewer workbook, or it was made by an older version.")
+    if mapping_digest(design.get("Design ID"), design.get("Cohort fingerprint"), design.get("Unit"), rows) != key_digest:
+        raise KeyMismatchError("The key file's crosswalk or design identity was changed after export (its mapping "
+                               "digest no longer matches its contents). Use the original key file.")
+    if str(workbook.get("Design ID") or "") != str(design.get("Design ID") or ""):
+        raise KeyMismatchError(f"The reviewer workbook belongs to design {workbook.get('Design ID') or '(none)'} "
+                               f"but the key file to design {design.get('Design ID')}. Choose the key file that was "
+                               "saved with this workbook.")
+    if wb_digest != key_digest:
+        raise KeyMismatchError("The reviewer workbook and the key file carry different mapping digests: the key "
+                               "does not belong to this workbook (or one of them was edited).")
+    codes = review_codes(design)
+    ids = [norm_id(x) for x in workbook.get("ids", []) if str(x or "").strip()]
+    dup = sorted({x for x in ids if ids.count(x) > 1})
+    if dup:
+        raise KeyMismatchError(f"The workbook lists {len(dup)} review ID(s) more than once (e.g. {dup[0]}). "
+                               "Review IDs must not be copied or edited.")
+    unknown = sorted(set(ids) - set(codes))
+    if unknown:
+        raise KeyMismatchError(f"The workbook has {len(unknown)} review ID(s) that are not in the key file "
+                               f"(e.g. {unknown[0]}). Review IDs must not be edited.")
+    missing = set(codes) - set(ids)
+    if missing:
+        raise KeyMismatchError(f"{len(missing)} review ID(s) of the key file are missing from the workbook's ID "
+                               "column (rows deleted, or the wrong sheet/column was chosen).")
+    stray = [k for k in labels if norm_id(k) not in codes]
+    if stray:
+        raise KeyMismatchError(f"{len(stray)} label(s) are for IDs that are not review codes of this workbook.")
+    return {codes[norm_id(k)]: v for k, v in labels.items()}
+
+
 def translate_labels(labels, design):
-    """Review codes shown to the reviewer (RV-0001) back to the internal review IDs, using the key file's
+    """UNVERIFIED lookup kept for compatibility with 1.8.5 callers: it does NOT check that the key belongs to the
+    workbook, so it must not be used to import reviewer labels (use translate_verified, which the GUI uses).
+    Review codes shown to the reviewer (RV-0001) back to the internal review IDs, using the key file's
     crosswalk. IDs that are not codes (older, non-pseudonymous workbooks) are kept as they are; a code that is
     not in the crosswalk stays a code and is reported as an unmatched label."""
     cw = design.get("crosswalk") or {}

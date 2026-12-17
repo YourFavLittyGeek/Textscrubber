@@ -983,14 +983,17 @@ class LabelsDialog(ctk.CTkToplevel):
         rid = next((h for h, l in zip(self.header, low) if l == "review id"), None)
         self.key.set("Review ID" if rid else "MRN" if mrn else ("Accession" if acc else "MRN"))
         self.id_col.set(rid or mrn or acc or (self.header[0] if self.header else ""))
-        self.design_id = ""
+        self.design_id, self.mapping_digest = "", ""
         try:                                  # Design ID written by Accio's review sample ("About" sheet)
             from openpyxl import load_workbook
+            from .research import MAPPING_DIGEST
             wb = load_workbook(self.path, read_only=True)
             if "About" in wb.sheetnames:
                 for row in wb["About"].iter_rows(values_only=True):
                     if row and row[0] == "Design ID":
                         self.design_id = str(row[1])
+                    elif row and row[0] == MAPPING_DIGEST:
+                        self.mapping_digest = str(row[1])
         except Exception:                     # CSV or another workbook: no design id
             pass
         if self.design_id:
@@ -1034,7 +1037,12 @@ class LabelsDialog(ctk.CTkToplevel):
             self.info.configure(text="No usable labels found — check the columns.", text_color=_t("bad"))
             return
         if self.on_done.__name__ == "_labels_loaded":
-            self.on_done(labels, self.key.get(), unknown, self.design.get(), self.design_id)
+            from .ingest import _fmt
+            from .research import MAPPING_DIGEST
+            ii = self.header.index(self.id_col.get())
+            workbook = {"Design ID": self.design_id, MAPPING_DIGEST: getattr(self, "mapping_digest", ""),
+                        "ids": [_fmt(r[ii]) for r in self.rows if ii < len(r) and r[ii] not in (None, "")]}
+            self.on_done(labels, self.key.get(), unknown, self.design.get(), self.design_id, workbook=workbook)
         else:
             self.on_done(labels, self.key.get(), unknown)
         self.destroy()
@@ -1828,25 +1836,47 @@ class AccioApp(ctk.CTk):
         v = (getattr(self, "run_info", None) or {}).get("Duplicate policy (research analyses)", DEFAULT_POLICY)
         return v if v in POLICIES else DEFAULT_POLICY
 
-    def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id=""):
-        from .research import DESIGN_ACCIO, provenance, read_design, translate_labels
+    def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id="", workbook=None):
+        """Labels from a reviewer workbook. A workbook with review codes (mapping digest on its About sheet) is
+        only accepted with ITS key file (translate_verified); otherwise the import is refused and nothing -
+        labels, validation results, saved files - changes."""
+        from .research import (DESIGN_ACCIO, MAPPING_DIGEST, KeyMismatchError, provenance, read_design,
+                               translate_verified)
+        workbook = workbook or {}
+        coded = bool(workbook.get(MAPPING_DIGEST))
         prov = None
-        if design == DESIGN_ACCIO:
+
+        def refuse(why):
+            messagebox.showerror(APP_NAME, "The labels were NOT loaded; nothing was changed.\n\n" + why)
+
+        if design == DESIGN_ACCIO or coded:
             kp = filedialog.askopenfilename(title="Key file of this review sample (… Accio key (do not share).xlsx)",
                                             filetypes=[("Excel", "*.xlsx")])
             if not kp:
+                if coded:
+                    return refuse("This reviewer workbook shows review codes (RV-…). Its key file is needed to "
+                                  "know which patient each code is; choose the key file saved with it.")
                 prov = {"verified": False, "reasons": ["no key file given"]}
             else:
                 try:
                     d = read_design(kp)
-                    labels = translate_labels(labels, d)     # review codes (RV-0001) -> internal review IDs
-                    prov = provenance(d, self.results, self._policy(), labels, design_id)
-                except Exception as e:     # noqa: BLE001 - reported, never weighted
+                except Exception as e:     # noqa: BLE001 - unreadable key: refused when codes need it
+                    if coded:
+                        return refuse(f"The key file could not be read: {e}")
+                    d = None
                     prov = {"verified": False, "reasons": [f"key file could not be read: {e}"]}
-            if not prov["verified"]:
+                if d is not None:
+                    try:
+                        labels = translate_verified(labels, d, {**workbook, "Design ID": design_id})
+                    except KeyMismatchError as e:
+                        return refuse(f"{e}")
+                    prov = provenance(d, self.results, self._policy(), labels, design_id)
+            if design == DESIGN_ACCIO and not prov["verified"]:
                 messagebox.showwarning(APP_NAME, "The labels could not be verified as Accio's review sample of "
                                        "this analysis:\n\n• " + "\n• ".join(prov["reasons"]) +
                                        "\n\nResults will be shown unweighted (labelled cases only).")
+            if design != DESIGN_ACCIO:
+                prov = None
         self.val = validate(self.results, labels, key, self._policy(), design, prov)
         self.val["unknown"] = unknown
         self.labels1 = labels
