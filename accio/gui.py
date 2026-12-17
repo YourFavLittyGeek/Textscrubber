@@ -989,12 +989,15 @@ class LabelsDialog(ctk.CTkToplevel):
             from openpyxl import load_workbook
             from .research import MAPPING_DIGEST
             wb = load_workbook(self.path, read_only=True)
-            if "About" in wb.sheetnames:
-                for row in wb["About"].iter_rows(values_only=True):
-                    if row and row[0] == "Design ID":
-                        self.design_id = str(row[1])
-                    elif row and row[0] == MAPPING_DIGEST:
-                        self.mapping_digest = str(row[1])
+            try:
+                if "About" in wb.sheetnames:
+                    for row in wb["About"].iter_rows(values_only=True):
+                        if row and row[0] == "Design ID":
+                            self.design_id = str(row[1])
+                        elif row and row[0] == MAPPING_DIGEST:
+                            self.mapping_digest = str(row[1])
+            finally:
+                wb.close()                    # read-only workbooks keep the file open on Windows
         except Exception:                     # CSV or another workbook: no design id
             pass
         if self.design_id:

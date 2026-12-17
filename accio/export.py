@@ -923,14 +923,18 @@ def _check_review_pair(wb_path, key_path, expect):
     from .research import MAPPING_DIGEST, mapping_digest, read_design
     try:
         wb = load_workbook(wb_path, read_only=True)
-        about = {r[0]: r[1] for r in wb["About"].iter_rows(values_only=True) if r and r[0]}
-        first = wb[wb.sheetnames[0]]
-        n_wb = sum(1 for r in first.iter_rows(min_row=2, values_only=True) if r and r[1])
-        wb.close()
+        try:                    # always close: an open read-only workbook blocks the later rename on Windows
+            about = {r[0]: r[1] for r in wb["About"].iter_rows(values_only=True) if r and r[0]}
+            first = wb[wb.sheetnames[0]]
+            n_wb = sum(1 for r in first.iter_rows(min_row=2, values_only=True) if r and r[1])
+        finally:
+            wb.close()
         d = read_design(key_path)
         kb = load_workbook(key_path, read_only=True)
-        n_key = sum(1 for r in kb["Accio key"].iter_rows(min_row=2, values_only=True) if r and r[0] is not None)
-        kb.close()
+        try:
+            n_key = sum(1 for r in kb["Accio key"].iter_rows(min_row=2, values_only=True) if r and r[0] is not None)
+        finally:
+            kb.close()
     except ReviewExportError:
         raise
     except Exception as e:        # noqa: BLE001 - any unreadable file fails the check

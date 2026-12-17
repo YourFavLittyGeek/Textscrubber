@@ -178,6 +178,10 @@ The exact asserted values are in `tests/test_agreement_187.py`.
 The Windows workflow (lint, pytest, version check, exe and installer build) runs on the push of the final commit. The result is reported in the hand-over message.
 
 - Intermediate commits were tested locally only.
+- **First CI run (`e4c740e`, run 50147704082): failed on Windows.**
+  - Cause: `read_design` opened the key file with openpyxl in read-only mode and never closed it. On Windows the open handle blocked the `os.replace` publish (WinError 32). Linux does not lock open files, so local runs passed.
+  - The atomic export turned this into a clean refusal ("nothing was changed"), but no export could succeed on Windows.
+  - Fix: `read_design`, the export pair check and the GUI's label-workbook reader now close their workbooks in `finally`. The GUI reader would also have held the reviewer's workbook open.
 - The installer has not been tested on a clean Windows machine.
 
 ## 8. Remaining risks

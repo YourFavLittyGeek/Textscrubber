@@ -325,6 +325,13 @@ def read_design(key_path):
     """The 'Sampling design' sheet of a review sample's key file, as written by export_review."""
     from openpyxl import load_workbook
     wb = load_workbook(key_path, read_only=True)
+    try:
+        return _read_design(wb)
+    finally:
+        wb.close()          # read-only workbooks keep the file open (blocks renames on Windows)
+
+
+def _read_design(wb):
     if "Sampling design" not in wb.sheetnames:
         raise ValueError("This key file has no 'Sampling design' sheet (made before 1.8.2?).")
     d, sampled, strata, head = {}, [], [], None

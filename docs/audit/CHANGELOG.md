@@ -22,6 +22,7 @@ Report: docs/audit/RESEARCH_INTEGRITY_1.8.7.md. Reviewer and privacy guide: docs
   * The reviewer workbook's About sheet states the privacy status.
   * Nothing is certified de-identified.
 * **Legacy path.** `translate_labels` is a deprecated wrapper. Codes are translated only via `translate_verified` with the workbook's provenance; no MRN fallback.
+* **Windows fix.** Read-only workbooks are now always closed (`read_design`, the pair check, the GUI label reader). An open handle blocked publishing on Windows.
 * **Tests.** The 1.8.5 test that used unverified translation now uses the verified path. The GUI test harness answers the new privacy confirmation.
 
 ## 1.8.6 — targeted integrity corrections (release candidate, not released; 2026-12-17)
