@@ -523,27 +523,81 @@ def export_validation(val, profile, path):
     return path
 
 
-def export_review(sample, path, design=None):
-    """Blinded review sheet: the reviewer sees the report, not Accio's answer. Each row has a Review ID (MRN, or
-    "(no MRN) <source>" for a report without one, or "R:<source>" in a report-level sample); labels are matched
-    back on it. The Design ID ties the returned labels to the key file's sampling design."""
-    from .research import review_id
+PATIENT_LABEL_COL = "Patient-level reference label (1 = yes, 0 = no)"
+ANNOTATION_COL = "Report annotation (optional; NOT used as the patient label)"
+
+
+def export_review(sample, path, design=None, results=None, policy=None):
+    """Blinded review workbook. Nothing from Accio's answer (class, score, evidence) is written to it.
+
+    Report-level sample: one row per sampled report ("Review" sheet), labelled on its own.
+    Patient-level sample (1.8.4): one row per sampled patient on "Patient labels", where the expert gives ONE
+    longitudinal patient-level label, and every eligible report of that patient (same duplicate policy, in date
+    order) on "Reports", grouped under the same Review ID with an optional per-report annotation column that is
+    never read as the patient label. Earlier versions showed only the report Accio ranked highest, so the label
+    was a report-level judgement of a model-selected report. results/policy are needed to list all reports;
+    without them the patient's sampled report alone is shown (and the design records that)."""
+    from .eligibility import DEFAULT_POLICY, eligible
+    from .research import patient_key, review_id
+    from .dates import date_key
     unit = (design or {}).get("Unit", "patient")
     wb = Workbook()
     ws = wb.active
-    ws.title = "Review"
-    _header(ws, ["Review #", "Review ID", "MRN", "Accession", "Report date", "Report text",
-                 "Reviewer label (1 = yes, 0 = no)", "Reviewer notes"], [9, 24, 16, 16, 13, 100, 16, 40])
-    for i, r in enumerate(sample, 1):
-        _append(ws, [i, review_id(r, unit), r.meta.get("MRN", ""), r.meta.get("Accession", ""),
-                   r.meta.get("Report date", ""), r.text[:MAX_CELL], "", ""])
-        for c in ws[ws._current_row]:
-            c.alignment = Alignment(vertical="top", wrap_text=True)
+    grouped = None
+    if unit == "patient":
+        pool = eligible(results, policy or DEFAULT_POLICY) if results is not None else list(sample)
+        grouped = {}
+        for r in pool:
+            grouped.setdefault(patient_key(r), []).append(r)
+        for r in sample:                       # a sampled unit always has at least its own report
+            grouped.setdefault(patient_key(r), [r])
+        for k in grouped:
+            grouped[k].sort(key=lambda r: (date_key(r.meta.get("Report date", "")) == "",
+                                           date_key(r.meta.get("Report date", "")), r.source or r.report_id))
+        ws.title = "Patient labels"
+        _header(ws, ["Review #", "Review ID", "MRN", "Reports to review", "First report date", "Last report date",
+                     PATIENT_LABEL_COL, "Reviewer notes"], [9, 26, 16, 10, 14, 14, 22, 50])
+        for i, r in enumerate(sample, 1):
+            reps = grouped[patient_key(r)]
+            dates = [x.meta.get("Report date", "") for x in reps if x.meta.get("Report date", "")]
+            _append(ws, [i, review_id(r, unit), r.meta.get("MRN", ""), len(reps), min(dates, default=""),
+                         max(dates, default=""), "", ""])
+        rs = wb.create_sheet("Reports")
+        _header(rs, ["Review #", "Review ID", "Report", "Report ID", "Report date", "Accession", "Exam",
+                     "Report text", ANNOTATION_COL], [9, 26, 8, 26, 13, 16, 18, 100, 22])
+        for i, r in enumerate(sample, 1):
+            reps = grouped[patient_key(r)]
+            for j, x in enumerate(reps, 1):
+                _append(rs, [i, review_id(r, unit), f"{j} of {len(reps)}", review_id(x, "report"),
+                             x.meta.get("Report date", ""), x.meta.get("Accession", ""), x.meta.get("Exam", ""),
+                             x.text[:MAX_CELL], ""])
+                for c in rs[rs._current_row]:
+                    c.alignment = Alignment(vertical="top", wrap_text=True)
+    else:
+        ws.title = "Review"
+        _header(ws, ["Review #", "Review ID", "MRN", "Accession", "Report date", "Report text",
+                     "Reviewer label (1 = yes, 0 = no)", "Reviewer notes"], [9, 24, 16, 16, 13, 100, 16, 40])
+        for i, r in enumerate(sample, 1):
+            _append(ws, [i, review_id(r, unit), r.meta.get("MRN", ""), r.meta.get("Accession", ""),
+                       r.meta.get("Report date", ""), r.text[:MAX_CELL], "", ""])
+            for c in ws[ws._current_row]:
+                c.alignment = Alignment(vertical="top", wrap_text=True)
+    if design is not None:
+        design["Review format"] = (
+            "longitudinal: all eligible reports of each sampled patient, one patient-level label"
+            if grouped is not None and results is not None else
+            "single report per sampled patient (all reports not supplied)" if grouped is not None else
+            "one report per sampled report")
     if design:
         ab = wb.create_sheet("About")
         _append(ab, ["Design ID", design["Design ID"]])
         _append(ab, ["Match labels on", "Review ID"])
-        _append(ab, ["Note", "Fill the label column on the Review sheet; do not change Review IDs."])
+        if grouped is not None:
+            _append(ab, ["How to label", "Read every report of the patient on the Reports sheet, then give ONE "
+                         "label per patient on the Patient labels sheet. Report annotations are optional and are "
+                         "not used as the patient label. Do not change Review IDs."])
+        else:
+            _append(ab, ["Note", "Fill the label column on the Review sheet; do not change Review IDs."])
     wb.save(path)
     # Accio's answers go to a SEPARATE file: a hidden sheet in the reviewer's workbook can be un-hidden with
     # one right-click, which would unblind the reviewer. (Validation does not need the key: it re-matches
@@ -554,11 +608,12 @@ def export_review(sample, path, design=None):
     kb = Workbook()
     key = kb.active
     key.title = "Accio key"
-    _header(key, ["Review #", "Review ID", "MRN", "Accession", "Accio classification", "Score"],
-            [9, 24, 16, 16, 18, 8])
+    _header(key, ["Review #", "Review ID", "MRN", "Accession", "Accio classification", "Score",
+                  "Accio's highest-ranked report (stratum)", "Reports shown to reviewer"], [9, 24, 16, 16, 18, 8, 26, 10])
     for i, r in enumerate(sample, 1):
+        shown_n = len(grouped[patient_key(r)]) if grouped is not None else 1
         _append(key, [i, review_id(r, unit), r.meta.get("MRN", ""), r.meta.get("Accession", ""), r.classification,
-                      r.score])
+                      r.score, review_id(r, "report"), shown_n])
     if design:
         ds = kb.create_sheet("Sampling design")
         for k, v in design.items():

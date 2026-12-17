@@ -20,7 +20,8 @@ from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import export, export_review, export_validation
 from .pipeline import guard_incomplete, prepare_reports
-from .research import (DESIGNS, collect_labels, inter_rater, learn_weights, parse_label, review_sample, sampling_design,
+from .research import (DESIGNS, collect_labels, inter_rater, label_column_problem, learn_weights, parse_label,
+                       review_sample, sampling_design,
                        sha256_file, validate)
 from .project import AUTOSAVE_NAME, load_project, save_project
 from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
@@ -975,8 +976,10 @@ class LabelsDialog(ctk.CTkToplevel):
         low = [h.lower() for h in self.header]
         acc = next((h for h, l in zip(self.header, low) if "accession" in l), None)
         mrn = next((h for h, l in zip(self.header, low) if "mrn" in l or "patient" in l), None)
-        lab = next((h for h, l in zip(self.header, low) if "label" in l or "reference" in l or "truth" in l
-                    or "diagnosis" in l or "outcome" in l), self.header[-1] if self.header else "")
+        lab = next((h for h, l in zip(self.header, low) if l.startswith("patient-level reference label")),
+                   next((h for h, l in zip(self.header, low) if not label_column_problem(h) and (
+                       "label" in l or "reference" in l or "truth" in l or "diagnosis" in l or "outcome" in l)),
+                        self.header[-1] if self.header else ""))
         rid = next((h for h, l in zip(self.header, low) if l == "review id"), None)
         self.key.set("Review ID" if rid else "MRN" if mrn else ("Accession" if acc else "MRN"))
         self.id_col.set(rid or mrn or acc or (self.header[0] if self.header else ""))
@@ -999,21 +1002,28 @@ class LabelsDialog(ctk.CTkToplevel):
         from .ingest import _fmt
         if self.id_col.get() not in self.header or self.lab_col.get() not in self.header:
             return {}, 0
+        self.col_problem = label_column_problem(self.lab_col.get())
+        if self.col_problem:
+            self.conflicts, self.repeated = 0, 0
+            return {}, 0
         ii, li = self.header.index(self.id_col.get()), self.header.index(self.lab_col.get())
         labels, info = collect_labels(((_fmt(r[ii]) if ii < len(r) else ""),
                                        (_fmt(r[li]) if li < len(r) and r[li] is not None else None))
                                       for r in self.rows)
         unknown = info["unrecognised"]
-        self.conflicts = info["conflicting"]
+        self.conflicts, self.repeated = info["conflicting"], info["repeated"]
         return labels, unknown
 
     def _count(self):
         labels, unknown = self._collect()
         pos = sum(labels.values())
-        self.info.configure(text=f"{len(labels)} labelled reports · {pos} positive · {len(labels) - pos} negative"
+        self.info.configure(text=f"{len(labels)} labels · {pos} positive · {len(labels) - pos} negative"
                                  + (f" · {unknown} not recognised (use 1/0 or yes/no)" if unknown else "")
                                  + (f" · {self.conflicts} IDs labelled both yes and no (left out)"
-                                    if getattr(self, "conflicts", 0) else ""))
+                                    if getattr(self, "conflicts", 0) else "")
+                                 + (f" · {self.repeated} repeated IDs (one label per patient expected)"
+                                    if getattr(self, "repeated", 0) else "")
+                                 + (f"\nNot usable: {self.col_problem}." if getattr(self, "col_problem", "") else ""))
 
     def _ok(self):
         labels, unknown = self._collect()
@@ -1787,10 +1797,11 @@ class AccioApp(ctk.CTk):
         sample = review_sample(self.results, per, unit=unit, policy=self._policy())
         design = sampling_design(self.results, sample, per, 2026, unit, self._policy())
         try:
-            _p, key_path = export_review(sample, p, design)
+            _p, key_path = export_review(sample, p, design, self.results, self._policy())
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
-        unit = "patients (one report each, their highest-ranked)" if has_mrn else "reports"
+        unit = ("patients (all their eligible reports grouped for one patient-level label)" if has_mrn
+                else "reports")
         messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} {unit} saved.\n\n"
                                       f"Accio's own answers were saved separately to\n“{Path(key_path).name}”"
                                       " — keep that file away from the reviewer.\n\n"

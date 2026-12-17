@@ -1,4 +1,4 @@
-# Accio v1.8.3
+# Accio v1.8.4
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -11,7 +11,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 ### Recommended: one-file installer (nothing else to install)
-Run **`Accio-Setup-1.8.3.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
+Run **`Accio-Setup-1.8.4.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
@@ -28,6 +28,11 @@ Run **`Accio-Setup-1.8.3.exe`**. There is no published release yet: the installe
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.8.4
+- **Patient-level review shows the whole patient.** A patient-level review sample used to show only the one report Accio ranked highest, so the expert's label was a judgement of a report Accio had chosen. The review workbook now has a *Patient labels* sheet (one row and one **patient-level reference label** per sampled patient) and a *Reports* sheet with **every eligible report of that patient** (same duplicate policy), in date order, under the same Review ID. Nothing of Accio's answer is shown.
+- Each report has an optional *Report annotation* column for the reviewer's notes per report; Accio never reads it as the patient label (the labels dialog refuses that column).
+- The key file records which report set Accio's stratum and how many reports the reviewer saw; the sampling design records the review format. Sampling, weights and provenance checks are unchanged: one sampled patient is still one unit.
 
 ## What's new in v1.8.3
 - **Weights are computed in the unit that was sampled.** In 1.8.2 a patient-level review sample matched on Review ID was weighted with *report* counts (for example 11 Unlikely reports instead of 4 Unlikely patients). The weighting now uses the unit recorded in the verified sampling design, and the eligible counts recorded at sampling must equal the counts recalculated now.

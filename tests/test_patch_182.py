@@ -91,15 +91,15 @@ def make_sample(tmp_path, res, policy="exclude_confirmed"):
     per = {"Likely": 3, "Possible": 3, "Unlikely": 6}
     s = review_sample(res, per, policy=policy)
     d = sampling_design(res, s, per, 2026, "patient", policy)
-    path, key = export_review(s, tmp_path / "rev.xlsx", d)
+    path, key = export_review(s, tmp_path / "rev.xlsx", d, res, policy)
     return s, d, path, key
 
 
 def fill_labels(path, value=lambda rid: 1):
     wb = load_workbook(path)
-    ws = wb["Review"]
+    ws = wb["Patient labels"] if "Patient labels" in wb.sheetnames else wb["Review"]   # 1.8.4 layout
     head = [c.value for c in ws[1]]
-    ci, li = head.index("Review ID"), head.index("Reviewer label (1 = yes, 0 = no)")
+    ci = head.index("Review ID")
     labels = {}
     for row in ws.iter_rows(min_row=2):
         labels[row[ci].value] = bool(value(row[ci].value))

@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.8.3 — patient-level weighting correction and nonresponse (release candidate, not released; 2026-12-17)
+## 1.8.4 — longitudinal patient-level reference standard (release candidate, not released; 2026-12-17)
+* export_review(sample, path, design, results, policy): patient-level samples list all eligible reports per patient (Reports sheet, date order) and take one patient-level label per patient (Patient labels sheet); report annotations optional and never used as labels (label_column_problem).
+* Key file: Accio's stratum report and number of reports shown; design: review format.
+* Tests: test_longitudinal_184.py (8). See LONGITUDINAL_REFERENCE_STANDARD_AUDIT_1.8.4.md.
+
+## 1.8.3 — patient-level weighting correction and nonresponse (branch commit, not released; 2026-12-17)
 * cohort_counts / sampling_weighted take the sampling unit explicitly ('patient' or 'report'); Review ID never implies a unit; the unit comes from the verified design. Recorded stratum counts are cross-checked.
 * Design weights = eligible / sampled per stratum, only when every sampled unit is labelled; otherwise withheld. Nonresponse-adjusted weighting is a separate, explicit method with bounds.
 * Validation sheet: eligible reports and patient units, per-stratum sampled / labelled / missing, weighting performed, method and assumptions.

@@ -190,8 +190,8 @@ class Blinding(unittest.TestCase):
                             for i in range(5)], P)
         path, key = export_review(res, TMP / "review.xlsx")
         wb = load_workbook(path)
-        self.assertEqual(wb.sheetnames, ["Review"])
-        cells = " ".join(str(c.value) for row in wb["Review"].iter_rows() for c in row)
+        self.assertEqual(wb.sheetnames, ["Patient labels", "Reports"])        # 1.8.4 longitudinal layout
+        cells = " ".join(str(c.value) for ws in wb.worksheets for row in ws.iter_rows() for c in row)
         self.assertNotIn("Likely", cells)
         self.assertEqual(load_workbook(key)["Accio key"]["E2"].value, "Likely")
 

@@ -197,6 +197,16 @@ DESIGNS = (DESIGN_ACCIO, "External probability sample", "Consecutive cohort", "E
            "Convenience sample", "Unknown")
 
 
+def label_column_problem(header) -> str:
+    """'' if the column may hold reference labels; else why not. Report annotations in a longitudinal review
+    workbook are per-report notes and must never become the patient-level reference label."""
+    h = str(header or "").lower()
+    if h.startswith("report annotation"):
+        return ("this is the optional per-report annotation column; use the patient-level reference label on "
+                "the 'Patient labels' sheet")
+    return ""
+
+
 def collect_labels(pairs):
     """pairs: (id, raw label). Returns (labels, info): ids normalised (norm_id); an id labelled both positive
     and negative is left out (never guessed); unrecognised / indeterminate labels are counted, never negative."""
@@ -381,7 +391,8 @@ def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", prov
     else:
         out["weighted_note"] = (f"Sampling design: {design}. Inclusion probabilities are not known, so no "
                                 "cohort-weighted estimate is given; the figures describe the labelled cases only.")
-    unit_text = {"patient": "patients (highest-ranked eligible report; a report without MRN is its own patient)",
+    unit_text = {"patient": "patients (stratum = class of the highest-ranked eligible report; reference = the "
+                            "expert's patient-level label; a report without MRN is its own patient)",
                  "report": "reports"}
     out["unit"] = unit_text.get(unit, "review units (unit not recorded)")
     out["warnings"] = small_n_warnings(strict, "Likely-only") + small_n_warnings(lenient, "Likely+Possible")
