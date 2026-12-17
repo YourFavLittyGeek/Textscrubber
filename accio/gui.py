@@ -1137,11 +1137,16 @@ class ProfileEditor(ctk.CTkToplevel):
             anchor="w", padx=18, pady=(12, 0))
         ctk.CTkLabel(meas, text="Numbers copied into the results, one per line:  Name | words near the number "
                                "| unit (mm, cm, ml, % … or blank for counts / “grade 2”) | max, min or first "
-                               "| smallest real change (optional, for follow-up)",
+                               "| smallest real change (optional, for follow-up)."
+                               + ("  Followed by location: " + ", ".join(m.name for m in profile.measurements
+                                                                          if m.locations) + "."
+                                  if any(m.locations for m in profile.measurements) else ""),
                      font=F(11), text_color=MUTED).pack(anchor="w", padx=18)
         self.meas = ThemedText(meas, mono=True, soft=True, height=3)
         self.meas.pack(fill="x", padx=18, pady=(6, 14))
         self.meas_adv = {m.name: m.pattern for m in profile.measurements if m.pattern}
+        # locations (follow each aneurysm by artery and side) are kept as they are in the profile file
+        self.meas_locs = {m.name: (m.locations, m.midline) for m in profile.measurements if m.locations}
         self.meas.insert("1.0", "\n".join(f"{m.name} | {', '.join(m.near)} | {m.unit} | {m.pick}"
                                           + (f" | {m.min_change:g}" if m.min_change else "")
                                           for m in profile.measurements))
@@ -1299,6 +1304,8 @@ class ProfileEditor(ctk.CTkToplevel):
                 except ValueError:
                     return messagebox.showwarning(APP_NAME, f"Measurement “{parts[0]}”: the smallest change must "
                                                             "be a number, e.g. 1", parent=self)
+            if parts[0] in self.meas_locs:
+                d["locations"], d["midline"] = self.meas_locs[parts[0]]
             if parts[0] in self.meas_adv:
                 d["pattern"] = self.meas_adv[parts[0]]
             if not d["near"] and not d.get("pattern"):

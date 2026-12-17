@@ -166,6 +166,7 @@ UNIT_ALIASES = {"mm": {"mm": 1, "millimetre": 1, "millimeter": 1, "cm": 10, "cen
                 "%": {"%": 1, "percent": 1, "per cent": 1}}
 _NUM = r"(\d+(?:[.,]\d+)?)"
 NEAR_CHARS = 40
+LOC_UNKNOWN = "location not stated"
 PRIOR_RE = re.compile(r"\b(?:previously|previous|prior|formerly|before|from|compared (?:with|to)|was)\b[\s:,(]*"
                       r"(?:measuring|measured|of|at|approximately|approx\.?|about|~)?\s*$", re.IGNORECASE)
 NUMBER_WORDS = {"no": 0, "none": 0, "zero": 0, "a single": 1, "single": 1, "one": 1, "two": 2, "three": 3,
@@ -182,11 +183,19 @@ class Measurement:
     pick: str = "max"                               # max / min / first
     pattern: str = ""                               # advanced: own regex, group 1 = the number
     min_change: float = 0                           # follow-up: smaller changes count as stable
+    locations: dict = field(default_factory=dict)   # follow each one separately: label -> terms
+    midline: list = field(default_factory=list)     # locations without a side (ACOM, basilar tip)
+    loc_res: list = field(default_factory=list, repr=False)
     near_re: re.Pattern | None = field(default=None, repr=False)
     value_re: re.Pattern | None = field(default=None, repr=False)
     factors: dict = field(default_factory=dict, repr=False)
 
     def compile(self):
+        def alt(ts):   # keep each term's own case rule: "MCA" capitals only, "basilar tip" any case
+            return "|".join(f"(?i:{r.pattern})" if r.flags & re.IGNORECASE else f"(?:{r.pattern})"
+                            for r in map(term_to_regex, ts))
+        self.loc_res = [(name, re.compile(alt(ts)),
+                         name in self.midline) for name, ts in self.locations.items() if ts]
         terms = [t for t in self.near if t.strip()]
         self.near_re = (re.compile("|".join(f"(?:{term_to_regex(t).pattern})" for t in terms), re.IGNORECASE)
                         if terms else None)
@@ -207,20 +216,72 @@ class Measurement:
         d = {"name": self.name, "near": self.near, "unit": self.unit, "pick": self.pick}
         if self.min_change:
             d["min_change"] = self.min_change
+        if self.locations:
+            d["locations"] = self.locations
+            d["midline"] = self.midline
         if self.pattern:
             d["pattern"] = self.pattern
         return d
 
     def find(self, text: str, sentences):
-        vals = []
+        vals = [v for v, _loc in self.find_all(text, sentences)]
+        return _pick(vals, self.pick)
+
+    def find_by_location(self, text: str, sentences) -> dict:
+        """{location label: value}; "" = no location given. Only for measurements with locations."""
+        by = {}
+        for v, loc in self.find_all(text, sentences):
+            by.setdefault(loc, []).append(v)
+        return {k: _pick(v, self.pick) for k, v in by.items()}
+
+    def _locate(self, sent, pos):
+        """Nearest location in the sentence to position pos, with its side: 'Left MCA', 'ACOM'."""
+        # the clause around the value first ("Right MCA aneurysm 8 mm, ACOM aneurysm 3 mm"), then the sentence
+        cuts = [0] + [c.end() for c in CLAUSE_RE.finditer(sent)] + [len(sent) + 1]
+        lo = max(c for c in cuts if c <= pos)
+        hi = min((c for c in cuts if c > pos), default=len(sent))
+        best = None
+        for name, rx, midline in self.loc_res:
+            for m in rx.finditer(sent):
+                g = max(0, m.start() - pos, pos - m.end())
+                same = lo <= m.start() < hi
+                key = (0 if same else 1, g)
+                if (same or g <= 80) and (best is None or key < best[0]):
+                    best = (key, name, midline, m)
+        if best is None:
+            return ""
+        _g, name, midline, m = best
+        if midline:
+            return name
+        before = SIDE_BEFORE.search(sent[max(0, m.start() - 28):m.start()])
+        after = SIDE_AFTER.match(sent[m.end():m.end() + 36])
+        side = (before or after)
+        if not side:
+            return name
+        w = (side.group("s") or side.groupdict().get("s2") or "").lower()
+        return ("Left " if w in ("left", "lt", "l") else "Right " if w in ("right", "rt", "r") else "Bilateral ") + name
+
+    def find_all(self, text: str, sentences):
+        """[(value, location label)] for every value found."""
+        out = []
+        prev_had_near, carried_loc = False, ""
         for a, b in sentences:
             sent = text[a:b]
             nears = list(self.near_re.finditer(sent)) if self.near_re else [None]
             if self.near_re:
                 # a negated mention ("not an aneurysm") gives no measurement
                 nears = [nm for nm in nears if not _context(sent, nm.start(), nm.end())[0]]
-                if not nears:
-                    continue
+                if not nears and prev_had_near and PRONOUN_START.match(sent):
+                    nears = [_Here()]        # "There is an aneurysm at the left MCA. It measures 6 mm."
+            here_loc = ""
+            if self.loc_res:
+                found_locs = [self._locate(sent, m.start()) for _n, rx, _mid in self.loc_res for m in rx.finditer(sent)]
+                here_loc = found_locs[-1] if found_locs else ""
+            if self.near_re and not nears:
+                prev_had_near = False
+                carried_loc = here_loc or carried_loc
+                continue
+            hits = []                        # (value, position in sentence)
             if self.value_re is not None:
                 # a value given as the earlier one ("previously 25 mm", "from 25 mm to 20 mm") is history
                 found = [m for m in self.value_re.finditer(sent)
@@ -229,9 +290,19 @@ class Measurement:
                     # each word takes its nearest number, within 40 characters ("1.2 cm aneurysm with a 4 mm neck")
                     def gap(m, nm):
                         return max(0, nm.start() - m.end(), m.start() - nm.end())
-                    found = list({id(m): m for m in (min(found, key=lambda m, nm=nm: gap(m, nm), default=None)
-                                                     for nm in nears)
-                                  if m is not None and any(gap(m, nm) <= NEAR_CHARS for nm in nears)}.values())
+                    window = NEAR_CHARS if not isinstance(nears[0], _Here) else len(sent)
+                    chosen = {id(m): m for m in (min(found, key=lambda m, nm=nm: gap(m, nm), default=None)
+                                                 for nm in nears)
+                              if m is not None and any(gap(m, nm) <= window for nm in nears)}
+                    # list style: "Aneurysms: right MCA 6 mm; ACOM 3 mm" - a size right after an artery counts
+                    if self.loc_res and not isinstance(nears[0], _Here):
+                        for _n, rx, _mid in self.loc_res:
+                            for lm in rx.finditer(sent):
+                                nxt = [m for m in found if 0 <= m.start() - lm.end() <= 24
+                                       and LOC_GAP_RE.fullmatch(sent[lm.end():m.start()])]
+                                if nxt:
+                                    chosen.setdefault(id(nxt[0]), nxt[0])
+                    found = sorted(chosen.values(), key=lambda m: m.start())
                 for m in found:
                     if self.pattern:
                         nums = [m.group(1)]
@@ -239,27 +310,59 @@ class Measurement:
                     else:
                         nums = [g for g in m.groups()[:3] if g]
                         f = self.factors.get(m.group(4).lower(), 1)
-                    vals.extend(float(x.replace(",", ".")) * f for x in nums)
+                    hits += [(float(x.replace(",", ".")) * f, m.start()) for x in nums]
             else:
                 # no unit: a number right after the word ("Fazekas grade 2", "BI-RADS 4") or a count right
                 # before it ("5 microbleeds", "two aneurysms"); "no microbleeds" is negated, so not counted
                 for nm in nears:
+                    if isinstance(nm, _Here):
+                        continue
                     m = re.match(r"[\s:=\-]*(?:grade|score|category|class|of|is|was|count|number|n)?[\s:=\-]*"
                                  + _NUM + r"(?![\d.]*\s*(?:mm|cm|ml|%|x\b))",
                                  sent[nm.end():nm.end() + 30], re.IGNORECASE)
                     if m:
-                        vals.append(float(m.group(1).replace(",", ".")))
+                        hits.append((float(m.group(1).replace(",", ".")), nm.start()))
                         continue
-                    b = re.search(r"(?:^|[^\w.])(" + r"\d+|" + _COUNT_WORD + r")(?!\s*(?:mm|cm|ml|cc|%|x\b|×|\.\d))\s+(?:(?!(?:with|of|and|or|in|at|on|since|from|for|to|years?|yrs?|aged|old|months?|days?|"
-                                  r"weeks?|patient|than|by)\b)[a-z\-]+\s+){0,3}$",
-                                  sent[max(0, nm.start() - 40):nm.start()], re.IGNORECASE)
-                    if b:
-                        w = b.group(1).lower()
-                        vals.append(float(w) if w.isdigit() else float(NUMBER_WORDS[w]))
-        if not vals:
-            return None
-        v = {"min": min(vals), "first": vals[0]}.get(self.pick, max(vals))
-        return int(v) if float(v).is_integer() else round(v, 2)
+                    bm = COUNT_BEFORE.search(sent[max(0, nm.start() - 40):nm.start()])
+                    if bm:
+                        w = bm.group(1).lower()
+                        hits.append((float(w) if w.isdigit() else float(NUMBER_WORDS[w]), nm.start()))
+            for v, pos in hits:
+                loc = (self._locate(sent, pos) or carried_loc) if self.loc_res else ""
+                out.append((v, loc))
+            prev_had_near = True
+            carried_loc = here_loc or carried_loc
+        return out
+
+
+class _Here:
+    """Stands for a measured thing named in the previous sentence ("It measures 6 mm")."""
+    def start(self):
+        return 0
+
+    def end(self):
+        return 0
+
+
+def _pick(vals, pick):
+    if not vals:
+        return None
+    v = {"min": min(vals), "first": vals[0]}.get(pick, max(vals))
+    return int(v) if float(v).is_integer() else round(v, 2)
+
+
+LOC_GAP_RE = re.compile(r"[\s:=\-–]*(?:(?:bifurcation|segment|origin|terminus|tip|apex|junction|aneurysm|"
+                        r"aneurysms|sac|measuring|measures)[\s:=\-–]*)*", re.IGNORECASE)
+CLAUSE_RE = re.compile(r"[,;]|\b(?:and|with|whereas|while|plus)\b", re.IGNORECASE)
+PRONOUN_START = re.compile(r"\s*(?:it|this|which|this lesion|the lesion|the sac|this measures|it measures)\b",
+                           re.IGNORECASE)
+SIDE_BEFORE = re.compile(r"(?:(?<![\w])(?P<s>left|right|bilateral|lt|rt)(?:[\s\-]+sided)?|(?<![\w])(?-i:(?P<s2>L|R)))"
+                         r"[\s\-]+(?:[a-z]+[\s\-]+){0,2}$", re.IGNORECASE)
+SIDE_AFTER = re.compile(r"(?:[\s\-]+(?:bifurcation|origin|segment|terminus|aneurysm|junction|tip)){0,2}"
+                        r"[\s,(]*(?:on the\s+|of the\s+)?(?P<s>left|right|bilateral)\b", re.IGNORECASE)
+COUNT_BEFORE = re.compile(r"(?:^|[^\w.])(" + r"\d+|" + _COUNT_WORD + r")(?!\s*(?:mm|cm|ml|cc|%|x\b|×|\.\d))\s+"
+                          r"(?:(?!(?:with|of|and|or|in|at|on|since|from|for|to|years?|yrs?|aged|old|months?|days?|"
+                          r"weeks?|patient|than|by)\b)[a-z\-]+\s+){0,3}$", re.IGNORECASE)
 
 
 @dataclass
@@ -299,7 +402,9 @@ class Profile:
             required_groups=[list(g) for g in d.get("required_groups", [])],
             measurements=[Measurement(m["name"], list(m.get("near", [])), str(m.get("unit", "")),
                                       str(m.get("pick", "max")), str(m.get("pattern", "")),
-                                      float(m.get("min_change", 0) or 0))
+                                      float(m.get("min_change", 0) or 0),
+                                      {k: list(v) for k, v in m.get("locations", {}).items()},
+                                      list(m.get("midline", [])))
                           for m in d.get("measurements", [])],
         )
         for c in p.concepts:
@@ -523,6 +628,9 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
             v = mdef.find(text, sl)
             if v is not None:
                 measures[mdef.name] = v
+            if mdef.loc_res:
+                for loc, lv in mdef.find_by_location(text, sl).items():
+                    measures[f"{mdef.name} @ {loc or LOC_UNKNOWN}"] = lv
     if not raw and not (fuzzy_on and any(profile.fuzzy_lookup(w.group()) for w in WORD_RE.finditer(text))):
         return Result(report_id, source, original, 0, "Unlikely", not profile.required_groups, {}, [],
                       dict(meta or {}), measures)

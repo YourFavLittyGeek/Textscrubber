@@ -29,6 +29,14 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
+## What's new in v1.7
+- **Each aneurysm followed separately, by artery and side.** In a report such as "Right MCA aneurysm 8 mm, ACOM aneurysm 3 mm and a new left PCOM aneurysm 2 mm", every size is linked to its own location, and the **Follow-up** sheet has one row per aneurysm (e.g. *Left MCA 4 → 6 → 8 mm, Increased*; *ACOM 2 → 2 mm, Stable*; *Right PCOM, new after the first report*).
+  - The artery is taken from the same part of the sentence as the size, then from the rest of the sentence, then from the previous sentence ("Aneurysm of the right PCOM. It measures 5 mm.").
+  - Sides: left / right / L / R / bilateral, before or after the artery ("MCA bifurcation on the right"). ACOM and the basilar artery have no side.
+  - A report that gives no location ("the aneurysm is now 8 mm") is added to the patient's only aneurysm, and "MCA" without a side joins the patient's only MCA aneurysm; both are noted. With several aneurysms it stays separate as *location not stated*, so sizes are never mixed up.
+  - Results gets a *… by location* column, Timeline lists each visit's sizes by location, and Patients summarises each aneurysm's trend.
+  - The location lists are in the profile file (`locations`, `midline`), so other profiles can follow lesions by site too.
+
 ## What's new in v1.6
 - **Follow-up over time (any profile).** Each patient's reports are put in date order (the same MRN on different dates). The **Follow-up** sheet gives every measurement's first → last value, change, % change, months between, change per year and a trend: **Increased / Decreased / Stable / Fluctuating**. Examples: did the aneurysm grow, did the glioma get bigger, did the number of microbleeds change. **Follow-up findings** shows each finding as **New / Resolved / Persistent**, with the change words the radiologist used ("increased ×2"); **Timeline** lists every visit with the change since the previous one; **Patients** shows the class path (e.g. *Possible → Likely*).
   - "Stable" means the change is within 10 % of the first value (change it in **Options…**), or within a measurement's own *smallest real change* (e.g. 2 mm for tumour size).

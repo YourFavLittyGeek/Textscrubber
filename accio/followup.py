@@ -157,34 +157,78 @@ def trend(values, tol):
     return "Stable"
 
 
+def _location_series(rs, m):
+    """{location label: [(date, value, result)]} for one patient and one measurement followed by location.
+    A report that gives no location ("the aneurysm is now 8 mm") is added to the patient's only known location;
+    "MCA" without a side joins "Right MCA" when that is the only MCA on record. Otherwise it stays separate."""
+    from .engine import LOC_UNKNOWN
+    pre = f"{m.name} @ "
+    series = defaultdict(list)
+    for r in rs:
+        for k, v in r.measures.items():
+            if k.startswith(pre):
+                series[k[len(pre):]].append((r.meta.get("Report date", ""), v, r))
+    notes = defaultdict(set)
+    known = [k for k in series if k != LOC_UNKNOWN]
+    for k in list(known):
+        if " " not in k or k.split(" ", 1)[0] not in ("Left", "Right", "Bilateral"):
+            sided = [x for x in known if x != k and x.split(" ", 1)[-1] == k
+                     and x.split(" ", 1)[0] in ("Left", "Right", "Bilateral")]
+            if len(sided) == 1:
+                series[sided[0]] += series.pop(k)
+                notes[sided[0]].add("includes reports without a side")
+    known = [k for k in series if k != LOC_UNKNOWN]
+    if LOC_UNKNOWN in series and len(known) == 1:
+        series[known[0]] += series.pop(LOC_UNKNOWN)
+        notes[known[0]].add("includes reports without a location")
+    for k in series:
+        series[k].sort(key=lambda t: (date_key(t[0]) == "", date_key(t[0])))
+    return series, notes
+
+
+def _row(mrn, m, series, rs, stable_pct, location=None, note=""):
+    vals = [v for _d, v, _r in series]
+    first, last = series[0], series[-1]
+    tol = max(m.min_change, abs(first[1]) * stable_pct / 100.0)
+    change = round(last[1] - first[1], 2)
+    pct = round(100.0 * change / first[1], 1) if first[1] else ""
+    d0, d1 = _as_date(date_key(first[0])), _as_date(date_key(last[0]))
+    months = round((d1 - d0).days / 30.44, 1) if d0 and d1 else ""
+    per_year = round(change / (months / 12.0), 2) if months not in ("", 0) else ""
+    row = {"MRN": mrn, "Measurement": m.name}
+    if location is not None:
+        row["Location"] = location
+    first_report = date_key(rs[0].meta.get("Report date", ""))
+    row.update({
+        "Reports measured": len(series), "Reports for patient": len(rs),
+        "First date": first[0], "First value": first[1], "Last date": last[0], "Last value": last[1],
+        "Change": change, "Change %": pct, "Months between": months, "Change per year": per_year,
+        "Largest": max(vals), "Smallest": min(vals), "Trend": trend(vals, tol),
+        "Stable if within": round(tol, 2),
+        "Values in date order": " → ".join(f"{v:g}" + (f" ({d})" if d else "") for d, v, _r in series),
+        "Last accession": last[2].meta.get("Accession", ""),
+    })
+    if location is not None:
+        row["New after first report"] = "yes" if first_report and date_key(first[0]) > first_report else ""
+        row["Note"] = note
+    return row
+
+
 def measurement_followup(results, profile, stable_pct=STABLE_PCT_DEFAULT):
-    """One row per patient and measurement (patients with the measurement in at least one report)."""
+    """One row per patient and measurement, or per patient, measurement and location (each aneurysm)."""
     rows = []
     for _k, (mrn, rs) in _patients(results).items():
         for m in getattr(profile, "measurements", []):
-            series = [(r.meta.get("Report date", ""), r.measures[m.name], r) for r in rs if m.name in r.measures]
-            if not series:
+            if getattr(m, "loc_res", None):
+                series, notes = _location_series(rs, m)
+                for loc in sorted(series):
+                    rows.append(_row(mrn, m, series[loc], rs, stable_pct, loc, "; ".join(sorted(notes[loc]))))
                 continue
-            vals = [v for _d, v, _r in series]
-            first, last = series[0], series[-1]
-            tol = max(m.min_change, abs(first[1]) * stable_pct / 100.0)
-            change = round(last[1] - first[1], 2)
-            pct = round(100.0 * change / first[1], 1) if first[1] else ""
-            d0, d1 = _as_date(date_key(first[0])), _as_date(date_key(last[0]))
-            months = round((d1 - d0).days / 30.44, 1) if d0 and d1 else ""
-            per_year = round(change / (months / 12.0), 2) if months not in ("", 0) else ""
-            rows.append({
-                "MRN": mrn, "Measurement": m.name, "Reports measured": len(series),
-                "Reports for patient": len(rs),
-                "First date": first[0], "First value": first[1], "Last date": last[0], "Last value": last[1],
-                "Change": change, "Change %": pct, "Months between": months, "Change per year": per_year,
-                "Largest": max(vals), "Smallest": min(vals), "Trend": trend(vals, tol),
-                "Stable if within": round(tol, 2),
-                "Values in date order": " → ".join(f"{v:g}" + (f" ({d})" if d else "") for d, v, _r in series),
-                "Last accession": last[2].meta.get("Accession", ""),
-            })
+            series = [(r.meta.get("Report date", ""), r.measures[m.name], r) for r in rs if m.name in r.measures]
+            if series:
+                rows.append(_row(mrn, m, series, rs, stable_pct))
     order = {t: i for i, t in enumerate(TRENDS)}
-    rows.sort(key=lambda d: (order[d["Trend"]], d["MRN"], d["Measurement"]))
+    rows.sort(key=lambda d: (order[d["Trend"]], d["MRN"], d["Measurement"], d.get("Location", "")))
     return rows
 
 
@@ -240,6 +284,10 @@ def timeline(results, profile):
                  "Accession": r.meta.get("Accession", ""), "Exam": r.meta.get("Exam", ""),
                  "Classification": r.classification, "Score": r.score}
             for n in names:
+                locs = "; ".join(f"{k.split(' @ ', 1)[1]} {v:g}" for k, v in r.measures.items()
+                                 if k.startswith(n + " @ "))
+                if locs:
+                    d[f"{n} by location"] = locs
                 v = r.measures.get(n, "")
                 d[n] = v
                 d[f"{n} Δ"] = round(v - prev[n], 2) if v != "" and n in prev else ""

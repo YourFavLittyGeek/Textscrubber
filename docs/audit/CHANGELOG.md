@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0 — follow each aneurysm by location (2026-12-17)
+* Measurements can have `locations` (label → terms) and `midline` labels. Each value is linked to the location in the same clause, else the nearest in the sentence, else the previous sentence; side from left/right/L/R/bilateral before or after the artery. Pronoun follow-on sentences ("It measures 5 mm") are measured.
+* List style ("right MCA 6 mm; ACOM 3 mm") supported; sizes of other findings at the same artery ("MCA infarct 20 mm") are not taken.
+* Follow-up: one row per patient × measurement × location, "New after first report", notes when a report without location / side was merged into the patient's only matching aneurysm.
+* Intracranial aneurysm example profile: 11 locations, minimum real change 1 mm. Profile editor keeps location lists when saving.
+* 4 new tests (76 total).
+
 ## 1.6.0 — follow-up over time, duplicates, several profiles (2026-12-17)
 * New `followup.py`: duplicate detection within each patient (exact text, same accession = earlier version, same-day containment) with Remove / Mark / Keep; follow-up per patient in date order: measurement trend (Increased / Decreased / Stable / Fluctuating; stable margin % or per-measurement minimum change), finding status (New / Resolved / Persistent), timeline, class path.
 * Patients are grouped by normalised MRN (spaces and leading zeros ignored); marked duplicates are not counted twice.

@@ -128,3 +128,54 @@ def test_previous_values_are_not_current():
 def test_all_bundled_profiles_load():
     names = [engine.Profile.load(p).name for p in sorted((ROOT / "profiles").glob("*.json"))]
     assert len(names) >= 6 and len(set(names)) == len(names)
+
+
+SIZE = "Largest aneurysm size (mm)"
+
+
+def _locs(text):
+    return {k.split(" @ ")[1]: v for k, v in engine.analyze(text, ANEURYSM).measures.items() if " @ " in k}
+
+
+def test_each_aneurysm_found_by_location_and_side():
+    assert _locs("6 x 4 mm aneurysm at the left MCA bifurcation. Small 3 mm ACOM aneurysm.") == \
+        {"Left MCA": 6, "ACOM": 3}
+    assert _locs("Aneurysm at the MCA bifurcation on the right, 7 mm. L ICA ophthalmic segment aneurysm 2 mm.") == \
+        {"Right MCA": 7, "Left ICA": 2}
+    assert _locs("There is an aneurysm of the right PCOM. It measures 5 mm.") == {"Right PCOM": 5}
+    assert _locs("Right MCA aneurysm 5 mm and left MCA aneurysm 3 mm.") == {"Right MCA": 5, "Left MCA": 3}
+    assert _locs("Basilar tip aneurysm measuring 1.2 cm.") == {"Basilar tip": 12}
+    assert _locs("The aneurysm is now 8 mm (previously 6 mm).") == {"location not stated": 8}
+
+
+def test_followup_one_row_per_aneurysm():
+    texts = [("2020-01-01", "Right MCA aneurysm 5 mm. ACOM aneurysm 3 mm."),
+             ("2021-01-01", "The right MCA aneurysm now 7 mm. ACOM aneurysm stable at 3 mm."),
+             ("2022-01-01", "Right MCA aneurysm 8 mm, ACOM aneurysm 3 mm and a new left PCOM aneurysm 2 mm.")]
+    res = [engine.analyze(t, ANEURYSM, "1", f"s{i}", {"MRN": "1", "Report date": d})
+           for i, (d, t) in enumerate(texts)]
+    rows = {d["Location"]: d for d in followup.measurement_followup(res, ANEURYSM) if d["Measurement"] == SIZE}
+    assert set(rows) == {"Right MCA", "ACOM", "Left PCOM"}
+    assert (rows["Right MCA"]["First value"], rows["Right MCA"]["Last value"], rows["Right MCA"]["Trend"]) == \
+        (5, 8, "Increased")
+    assert rows["ACOM"]["Trend"] == "Stable"
+    assert rows["Left PCOM"]["New after first report"] == "yes"
+
+
+def test_report_without_location_joins_the_only_aneurysm():
+    texts = [("2020-01-01", "Left MCA aneurysm 4 mm."), ("2021-06-01", "The aneurysm has grown, now 6 mm."),
+             ("2022-06-01", "MCA aneurysm 7 mm.")]
+    res = [engine.analyze(t, ANEURYSM, "1", f"s{i}", {"MRN": "1", "Report date": d})
+           for i, (d, t) in enumerate(texts)]
+    rows = [d for d in followup.measurement_followup(res, ANEURYSM) if d["Measurement"] == SIZE]
+    assert len(rows) == 1 and rows[0]["Location"] == "Left MCA"
+    assert rows[0]["Values in date order"].startswith("4 (2020-01-01) → 6 (2021-06-01) → 7")
+    assert "without a location" in rows[0]["Note"] and "without a side" in rows[0]["Note"]
+
+
+def test_list_style_and_other_findings_with_sizes():
+    assert _locs("Aneurysms: right MCA 6 mm; ACOM 3 mm; basilar tip 4 mm.") == \
+        {"Right MCA": 6, "ACOM": 3, "Basilar tip": 4}
+    assert _locs("Old left MCA infarct 20 mm and a 3 mm ACOM aneurysm.") == {"ACOM": 3}
+    assert _locs("Right MCA aneurysm 8 mm, ACOM aneurysm 3 mm and a new left PCOM aneurysm 2 mm.") == \
+        {"Right MCA": 8, "ACOM": 3, "Left PCOM": 2}

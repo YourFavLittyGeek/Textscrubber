@@ -148,6 +148,14 @@ def _dict_sheet(wb, name, rows, widths=None, color_col=None, empty_note="Nothing
     return ws
 
 
+def _measure_cell(r, col):
+    ms = getattr(r, "measures", {})
+    if col.endswith(" by location"):
+        name = col[:-len(" by location")]
+        return "; ".join(f"{k.split(' @ ', 1)[1]} {v:g}" for k, v in ms.items() if k.startswith(name + " @ "))
+    return ms.get(col, "")
+
+
 def _median_iqr(vals):
     v = sorted(x for x in vals if isinstance(x, (int, float)))
     if not v:
@@ -225,7 +233,8 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     trows = timeline(results, profile) if followup else []
     by_mrn = {}
     for d in mrows:
-        by_mrn.setdefault(d["MRN"], []).append(f"{d['Measurement']}: {d['Trend'].lower()} "
+        by_mrn.setdefault(d["MRN"], []).append((d.get("Location") or d["Measurement"])
+                                                + f": {d['Trend'].lower()} "
                                                 f"{d['First value']:g}→{d['Last value']:g}")
     for d in rows:
         d["Measurements over time"] = "; ".join(by_mrn.get(d["MRN"], []))
@@ -244,7 +253,8 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
 
     # ---------------- Follow-up over time ----------------
     if followup and (mrows or getattr(profile, "measurements", [])):
-        _dict_sheet(wb, "Follow-up", mrows, {"MRN": 16, "Measurement": 26, "Values in date order": 60,
+        _dict_sheet(wb, "Follow-up", mrows, {"MRN": 16, "Measurement": 26, "Values in date order": 60, "Location": 18,
+                                              "Note": 32, "New after first report": 12,
                                               "First date": 13, "Last date": 13}, "Trend",
                     "No measurement was found in any report.")
     if followup and frows:
@@ -259,7 +269,11 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     meta_keys = [k for k in ("MRN", "Accession", "Report date", "Exam") if any(k in r.meta for r in results)]
     first = meta_keys or ["Report ID"]
     carried = list(dict.fromkeys(k for r in results for k in r.meta if k not in meta_keys))
-    measures = [m.name for m in getattr(profile, "measurements", [])]
+    measures = []
+    for m in getattr(profile, "measurements", []):
+        measures.append(m.name)
+        if getattr(m, "loc_res", None):
+            measures.append(f"{m.name} by location")
     others = list(dict.fromkeys(k for r in results for k in getattr(r, "others", {})))
     other_cols = [c for o in others for c in (f"{o}: class", f"{o}: score")]
     cols = first + ["Source", "Classification", "Score", "Requirement met",
@@ -283,7 +297,7 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         changes = ", ".join(dict.fromkeys(f"{h.concept}: {h.change}" for h in r.hits if h.change and not h.negated))
         row = ids + [r.source, r.classification, r.score, "Yes" if r.requirement_met else "No", concepts,
                      evidence, negated, changes]
-        row += [getattr(r, "measures", {}).get(k, "") for k in measures] + [r.meta.get(k, "") for k in carried]
+        row += [_measure_cell(r, k) for k in measures] + [r.meta.get(k, "") for k in carried]
         for o in others:
             od = getattr(r, "others", {}).get(o, {})
             row += [od.get("class", ""), od.get("score", "")]

@@ -1,20 +1,169 @@
 {
   "name": "Intracranial aneurysm (example)",
-  "description": "Starting point, not validated: finds reported intracranial aneurysms and copies the largest size and neck (mm). Review the terms and weights for your own reports before research use.",
+  "description": "Starting point, not validated: finds reported intracranial aneurysms, copies the size and neck (mm) and follows each aneurysm by its artery and side (e.g. Left MCA, ACOM) over time. Review the terms and weights for your own reports before research use.",
   "likely_threshold": 5,
   "possible_threshold": 2,
   "impression_bonus": 1.5,
   "fuzzy": true,
   "concepts": [
-    {"name": "Aneurysm", "weight": 5, "terms": ["aneurysm*", "aneurysmal dilatation"]},
-    {"name": "Named location", "weight": 1, "terms": ["MCA bifurcation", "ACOM", "AComA", "anterior communicating artery", "PCOM", "PComA", "posterior communicating artery", "basilar tip", "carotid terminus", "ophthalmic segment", "pericallosal"]},
-    {"name": "Morphology", "weight": 1, "terms": ["saccular", "fusiform", "lobulated", "daughter sac*", "bleb", "neck measur*"]},
-    {"name": "Treated", "weight": 1, "terms": ["coil*", "clip*", "flow diverter*", "stent-assisted"]},
-    {"name": "Infundibulum / mimic", "weight": -3, "terms": ["infundibulum", "infundibular", "junctional dilatation", "vessel loop", "fenestration"]}
+    {
+      "name": "Aneurysm",
+      "weight": 5,
+      "terms": [
+        "aneurysm*",
+        "aneurysmal dilatation"
+      ]
+    },
+    {
+      "name": "Named location",
+      "weight": 1,
+      "terms": [
+        "MCA bifurcation",
+        "ACOM",
+        "AComA",
+        "anterior communicating artery",
+        "PCOM",
+        "PComA",
+        "posterior communicating artery",
+        "basilar tip",
+        "carotid terminus",
+        "ophthalmic segment",
+        "pericallosal"
+      ]
+    },
+    {
+      "name": "Morphology",
+      "weight": 1,
+      "terms": [
+        "saccular",
+        "fusiform",
+        "lobulated",
+        "daughter sac*",
+        "bleb",
+        "neck measur*"
+      ]
+    },
+    {
+      "name": "Treated",
+      "weight": 1,
+      "terms": [
+        "coil*",
+        "clip*",
+        "flow diverter*",
+        "stent-assisted"
+      ]
+    },
+    {
+      "name": "Infundibulum / mimic",
+      "weight": -3,
+      "terms": [
+        "infundibulum",
+        "infundibular",
+        "junctional dilatation",
+        "vessel loop",
+        "fenestration"
+      ]
+    }
   ],
-  "required_groups": [["Aneurysm"]],
+  "required_groups": [
+    [
+      "Aneurysm"
+    ]
+  ],
   "measurements": [
-    {"name": "Largest aneurysm size (mm)", "near": ["aneurysm*", "sac"], "unit": "mm", "pick": "max"},
-    {"name": "Aneurysm neck (mm)", "near": ["neck"], "unit": "mm", "pick": "max"}
+    {
+      "name": "Largest aneurysm size (mm)",
+      "near": [
+        "aneurysm*",
+        "sac"
+      ],
+      "unit": "mm",
+      "pick": "max",
+      "locations": {
+        "MCA": [
+          "MCA",
+          "middle cerebral artery",
+          "M1",
+          "M2",
+          "sylvian"
+        ],
+        "ICA": [
+          "ICA",
+          "internal carotid artery",
+          "carotid terminus",
+          "carotid siphon",
+          "cavernous carotid",
+          "supraclinoid",
+          "paraclinoid",
+          "ophthalmic segment",
+          "ophthalmic artery origin",
+          "carotid-ophthalmic"
+        ],
+        "PCOM": [
+          "PCOM",
+          "PComA",
+          "PCoA",
+          "posterior communicating artery"
+        ],
+        "ACOM": [
+          "ACOM",
+          "AComA",
+          "ACoA",
+          "anterior communicating artery"
+        ],
+        "ACA / pericallosal": [
+          "ACA",
+          "anterior cerebral artery",
+          "pericallosal",
+          "A1",
+          "A2"
+        ],
+        "Basilar tip": [
+          "basilar tip",
+          "basilar apex",
+          "basilar bifurcation",
+          "top of the basilar"
+        ],
+        "Basilar trunk": [
+          "basilar trunk",
+          "basilar artery"
+        ],
+        "PCA": [
+          "PCA",
+          "posterior cerebral artery",
+          "P1",
+          "P2"
+        ],
+        "SCA": [
+          "SCA",
+          "superior cerebellar artery"
+        ],
+        "PICA / vertebral": [
+          "PICA",
+          "posterior inferior cerebellar artery",
+          "vertebral artery",
+          "VA",
+          "vertebrobasilar junction"
+        ],
+        "AICA": [
+          "AICA",
+          "anterior inferior cerebellar artery"
+        ]
+      },
+      "midline": [
+        "ACOM",
+        "Basilar tip",
+        "Basilar trunk"
+      ],
+      "min_change": 1
+    },
+    {
+      "name": "Aneurysm neck (mm)",
+      "near": [
+        "neck"
+      ],
+      "unit": "mm",
+      "pick": "max"
+    }
   ]
 }

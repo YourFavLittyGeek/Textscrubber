@@ -116,5 +116,6 @@ def test_measurements_and_export_columns(tmp_path):
 def test_measurement_takes_nearest_number_and_skips_negation():
     p = engine.Profile.load(Path(__file__).resolve().parent.parent / "profiles" / "Intracranial aneurysm (example).json")
     m = engine.analyze("Basilar tip aneurysm measuring 1.2 cm with a 4 mm neck. Lateral ventricles 30 mm.", p).measures
-    assert m == {"Largest aneurysm size (mm)": 12, "Aneurysm neck (mm)": 4}
+    assert m == {"Largest aneurysm size (mm)": 12, "Aneurysm neck (mm)": 4,
+                 "Largest aneurysm size (mm) @ Basilar tip": 12}
     assert engine.analyze("Infundibulum at the PCOM origin, 2 mm, not an aneurysm.", p).measures == {}
