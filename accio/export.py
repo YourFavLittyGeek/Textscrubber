@@ -425,6 +425,11 @@ def export_validation(val, profile, path):
                      "(1,000 resamples, seed 2026)."])
     elif val.get("weighted_note"):
         _append(ws, ["Corrected for sampling", val["weighted_note"]])
+    if val.get("unit"):
+        _append(ws, [])
+        _append(ws, ["Unit of analysis", val["unit"]])
+    for w in val.get("warnings", []):
+        _append(ws, ["Warning", w])
 
     cv = wb.create_sheet("Score cut-offs")
     _header(cv, list(val["curve"][0].keys()) if val["curve"] else ["Score ≥"], [10, 13, 13, 10, 7, 7, 7, 7])

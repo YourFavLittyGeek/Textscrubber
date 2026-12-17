@@ -1751,12 +1751,14 @@ class AccioApp(ctk.CTk):
                                          initialfile=f"Accio review sample {datetime.now():%Y-%m-%d}.xlsx")
         if not p:
             return
-        sample = review_sample(self.results)
+        has_mrn = any(str(r.meta.get("MRN") or "").strip() for r in self.results)
+        sample = review_sample(self.results, unit="patient" if has_mrn else "report")
         try:
             _p, key_path = export_review(sample, p)
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
-        messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} reports saved.\n\n"
+        unit = "patients (one report each, their highest-ranked)" if has_mrn else "reports"
+        messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} {unit} saved.\n\n"
                                       f"Accio's own answers were saved separately to\n“{Path(key_path).name}”"
                                       " — keep that file away from the reviewer.\n\n"
                                       "Give it to the expert reviewer. When the label column is filled,\n"
@@ -1839,7 +1841,11 @@ class AccioApp(ctk.CTk):
                                       f"({summary['positives']} positive).\n\n"
                                       + "\n".join(f"{n}: {o:+g} → {w:+g}" for n, o, w in summary["weights"])
                                       + f"\n\nLikely ≥ {summary['likely']:g} · Possible ≥ {summary['possible']:g}\n\n"
-                                      "Your original profile is unchanged. Re-run the analysis with the new profile "
+                                      + (f"Cross-validated by patient ({summary['cv']['folds']} folds): sensitivity "
+                                         f"{summary['cv']['Sensitivity']:.2f}, specificity "
+                                         f"{summary['cv']['Specificity']:.2f}.\n\n" if summary['cv'].get('folds')
+                                         else summary['cv'].get('note', '') + "\n\n")
+                                      + "Your original profile is unchanged. Re-run the analysis with the new profile "
                                       "and validate it on a DIFFERENT labelled sample before reporting it.")
 
     def save_validation(self):

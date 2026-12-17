@@ -176,6 +176,10 @@ def validate(results, labels, key):
     out = {"matched": len(matched), "labels": len(labels), "strict": strict, "lenient": lenient,
            "curve": curve, "errors": errors, "key": key}
     out.update(sampling_weighted(results, matched, key))
+    out["unit"] = "patients (highest-ranked report)" if key == "MRN" else "reports"
+    out["warnings"] = small_n_warnings(strict, "Likely-only") + small_n_warnings(lenient, "Likely+Possible")
+    if len(matched) < len(labels):
+        out["warnings"].append(f"{len(labels) - len(matched)} labels did not match any analysed {key}.")
     return out
 
 
@@ -271,15 +275,47 @@ def sampling_weighted(results, matched, key, reps=1000, seed=2026):
 # --------------------------------------------------------------------------- #
 # Review sample
 # --------------------------------------------------------------------------- #
-def review_sample(results, per_class=None, seed=2026):
-    """Stratified random sample for manual review (default 50 Likely, 50 Possible, 100 Unlikely)."""
+def review_sample(results, per_class=None, seed=2026, unit="patient"):
+    """Stratified random sample for manual review (default 50 Likely, 50 Possible, 100 Unlikely).
+
+    unit "patient" (default): each patient is one sampling unit, represented by their highest-ranked report
+    and stratified by that report's class, which is the same unit and stratum validate() uses when labels are
+    matched by MRN. (Before 1.8 reports were sampled, so a patient could be drawn twice or drawn under a class
+    that was not their patient-level class, and the sampling weights did not fit.) A report without an MRN
+    counts as its own patient. unit "report": every report is a unit; use it with accession-level labels."""
     per_class = per_class or {"Likely": 50, "Possible": 50, "Unlikely": 100}
     rng = random.Random(seed)
+    if unit == "patient":
+        best = {}
+        for r in results:
+            k = patient_key(r)
+            if k not in best or (RANK[r.classification], r.score) > (RANK[best[k].classification], best[k].score):
+                best[k] = r
+        units = list(best.values())
+    elif unit == "report":
+        units = list(results)
+    else:
+        raise ValueError(f"unknown sampling unit: {unit}")
     out = []
     for cls, n in per_class.items():
-        pool = [r for r in results if r.classification == cls]
+        pool = [r for r in units if r.classification == cls]
         out += rng.sample(pool, min(n, len(pool)))
     rng.shuffle(out)          # blind the reviewer to Accio's class order
+    return out
+
+
+SMALL_N = 30
+
+
+def small_n_warnings(m, label):
+    """Plain warnings when a proportion rests on too few cases to be read on its own."""
+    out = []
+    for name, num, den in (("Sensitivity", "TP", ("TP", "FN")), ("Specificity", "TN", ("TN", "FP")),
+                           ("PPV", "TP", ("TP", "FP")), ("NPV", "TN", ("TN", "FN"))):
+        d = sum(m[k] for k in den)
+        if d < SMALL_N:
+            out.append(f"{label} {name} is based on {d:g} cases (fewer than {SMALL_N}); read it with its "
+                       "confidence interval.")
     return out
 
 
@@ -355,25 +391,15 @@ def fit_logistic(X, y, l2=1.0, iters=3000, lr=0.3):
     return w, b
 
 
-def learn_weights(results, labels, key, profile):
-    """Fit concept weights on labelled reports; return a suggested profile dict and a summary."""
-    matched = match_labels(results, labels, key)
-    names = [c.name for c in profile.concepts]
-    X = [_features(r, names) for r, _ in matched]
-    y = [1 if t else 0 for _, t in matched]
-    if len(set(y)) < 2 or len(y) < 10:
-        raise ValueError("Need at least 10 labelled reports including both positives and negatives.")
-    w, b = fit_logistic(X, y)
-    # scale log-odds to Accio points so the largest |weight| equals the profile's largest |weight|
+def _fit_points(X, y, profile):
+    """Fit, scale to Accio points, and choose Likely (Youden) / Possible (90 % sensitivity) cut-offs."""
+    w, _b = fit_logistic(X, y)
     old_max = max((abs(c.weight) for c in profile.concepts), default=1) or 1
     new_max = max((abs(x) for x in w), default=1) or 1
-    scale = old_max / new_max
-    pts = [round(x * scale, 1) for x in w]
-    # choose thresholds on the new score: Youden-optimal (Likely) and 90 %-sensitivity (Possible)
+    pts = [round(x * old_max / new_max, 1) for x in w]
     scores = [sum(p * x for p, x in zip(pts, xi)) for xi in X]
-    cuts = sorted(set(scores))
     best, sens90 = None, None
-    for c in cuts:
+    for c in sorted(set(scores)):
         m = metrics([(s >= c and s > 0, bool(t)) for s, t in zip(scores, y)])
         se, sp = m["Sensitivity"][0], m["Specificity"][0]
         if se == se and sp == sp:
@@ -384,6 +410,46 @@ def learn_weights(results, labels, key, profile):
                 sens90 = c
     likely = best[1] if best else profile.likely_threshold
     possible = min(sens90 if sens90 is not None else likely, likely)
+    return pts, likely, possible, best
+
+
+def grouped_cv(X, y, groups, profile, k=5, seed=2026):
+    """Out-of-fold estimate: patients (groups) are split into k folds, the whole fit (weights AND thresholds)
+    is repeated on k-1 folds and applied to the held-out fold. Returns metrics at the Likely threshold, or
+    {"note": ...} when there are too few patients / a fold has one class only."""
+    ids = sorted(set(groups))
+    k = min(k, len(ids))
+    if k < 2:
+        return {"note": "Too few patients for cross-validation."}
+    rng = random.Random(seed)
+    rng.shuffle(ids)
+    fold = {g: i % k for i, g in enumerate(ids)}
+    pairs = []
+    for f in range(k):
+        tr = [i for i, g in enumerate(groups) if fold[g] != f]
+        te = [i for i, g in enumerate(groups) if fold[g] == f]
+        ytr = [y[i] for i in tr]
+        if len(set(ytr)) < 2:
+            return {"note": "A training fold had only positives or only negatives; cross-validation skipped."}
+        pts, likely, _p, _b = _fit_points([X[i] for i in tr], ytr, profile)
+        for i in te:
+            s = sum(p * x for p, x in zip(pts, X[i]))
+            pairs.append((s >= likely and s > 0, bool(y[i])))
+    m = metrics(pairs)
+    return {"folds": k, "n": m["N"], "Sensitivity": m["Sensitivity"][0], "Specificity": m["Specificity"][0],
+            "PPV": m["PPV"][0], "Sensitivity CI": m["Sensitivity"][1:], "Specificity CI": m["Specificity"][1:]}
+
+
+def learn_weights(results, labels, key, profile):
+    """Fit concept weights on labelled reports; return a suggested profile dict and a summary."""
+    matched = match_labels(results, labels, key)
+    names = [c.name for c in profile.concepts]
+    X = [_features(r, names) for r, _ in matched]
+    y = [1 if t else 0 for _, t in matched]
+    if len(set(y)) < 2 or len(y) < 10:
+        raise ValueError("Need at least 10 labelled reports including both positives and negatives.")
+    pts, likely, possible, best = _fit_points(X, y, profile)
+    cv = grouped_cv(X, y, [patient_key(r) for r, _ in matched], profile)
     d = profile.to_dict()
     d["name"] = f"{profile.name} (learned)"
     d["description"] = (f"Weights learned by logistic regression from {len(y)} labelled reports "
@@ -396,5 +462,11 @@ def learn_weights(results, labels, key, profile):
     summary = {"n": len(y), "positives": sum(y),
                "weights": list(zip(names, [c.weight for c in profile.concepts], pts)),
                "likely": d["likely_threshold"], "possible": d["possible_threshold"],
-               "youden": best}
+               "youden": best, "cv": cv,
+               "note": "Weights and thresholds were fitted on these labels; the cross-validated figures "
+                       "(patients kept together in one fold) estimate performance on new patients. Validate "
+                       "the saved profile on a separate labelled sample before reporting it."}
+    d["description"] += (f" Cross-validated ({cv['folds']}-fold by patient): sensitivity {cv['Sensitivity']:.2f}, "
+                         f"specificity {cv['Specificity']:.2f} at the Likely threshold."
+                         if cv.get("folds") else "")
     return d, summary
