@@ -1,0 +1,9 @@
+exclude_confirmed {'Likely': 3, 'Possible': 2, 'Unlikely': 4} reports: {'Likely': 3, 'Possible': 2, 'Unlikely': 6}
+exclude_confirmed_and_suspected {'Likely': 3, 'Possible': 1, 'Unlikely': 5} reports: {'Likely': 3, 'Possible': 1, 'Unlikely': 6}
+include_all {'Likely': 4, 'Possible': 1, 'Unlikely': 4} reports: {'Likely': 4, 'Possible': 2, 'Unlikely': 6}
+strata: [('Likely', 3, 2, 1.5), ('Possible', 2, 1, 2.0), ('Unlikely', 4, 2, 2.0)]
+reports shown per patient: [2, 1, 1, 1, 1]
+with I: {'unrecognised': 0, 'conflicting': 0, 'repeated': 0, 'indeterminate': 1} weighted False Not weighted: 1 of 2 sampled Unlikely patients have no label. Design weights need every sampled unit labelled; results below are unweighted and describe the labelled cases only.
+complete: weighted True weights {'Likely': 1.5, 'Possible': 2.0, 'Unlikely': 2.0}
+strict_w {'Sensitivity': 0.4286, 'Specificity': 0.7273, 'PPV': 0.5}
+lenient_w {'Sensitivity': 1.0, 'Specificity': 0.7273, 'PPV': 0.7}
