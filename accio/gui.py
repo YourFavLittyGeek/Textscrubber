@@ -23,7 +23,7 @@ from .pipeline import prepare_reports
 from .research import inter_rater, learn_weights, parse_label, review_sample, sha256_file, validate
 from .project import AUTOSAVE_NAME, load_project, save_project
 from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
-                     read_folder, read_table, sheet_names, split_header)
+                     sheet_names, split_header)
 
 SHORT_VERSION = ".".join(__version__.split(".")[:2])
 APP_NAME = f"Accio v{SHORT_VERSION}"

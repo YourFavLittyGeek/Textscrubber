@@ -5,7 +5,6 @@ from pathlib import Path
 from .engine import Profile, analyze, analyze_many
 from .pipeline import prepare_reports
 from .export import export
-from .ingest import read_folder, read_table
 from .research import sha256_file
 
 

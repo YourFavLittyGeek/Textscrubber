@@ -173,7 +173,6 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     """removed: duplicate reports left out [(source, meta, status, kept source)]. flow: counts before analysis
     (rows read, empty, filtered). deid: de-identify report text and sentences in this workbook."""
     from .followup import (STABLE_PCT_DEFAULT, class_paths, finding_followup, measurement_followup, timeline)
-    from .research import date_key
     stable_pct = STABLE_PCT_DEFAULT if stable_pct is None else stable_pct
     """Results workbook, written as a STREAM (openpyxl write-only mode): rows go to disk as they are made.
     The earlier in-memory workbook needed ~3.4 GB for 50,000 reports and crashed the app on big sheets."""

@@ -34,7 +34,6 @@ def read_rtf(raw: str) -> str:
                  "listoverridetable", "rsidtbl", "generator", "themedata", "colorschememapping",
                  "datastore", "latentstyles", "xmlnstbl", "mmathPr"}
     out, stack, skip, uc_skip = [], [], False, 0
-    i, n = 0, len(raw)
     tok = re.compile(r"\\([a-zA-Z]+)(-?\d+)? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|([^\\{}]+)", re.S)
     for m in tok.finditer(raw):
         word, num, hexc, sym, brace, plain = m.groups()
