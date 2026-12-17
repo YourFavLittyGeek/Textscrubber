@@ -86,6 +86,7 @@ def test_reviewer_workbook_has_no_predictions_or_identifiers(tmp_path):
     assert "Crosswalk" in load_workbook(key).sheetnames
 
 
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_pseudonymous_codes_translate_back_exactly(tmp_path):
     res, sample, d, path, key = build(tmp_path)
     pl = rows(path, "Patient labels")
@@ -95,15 +96,21 @@ def test_pseudonymous_codes_translate_back_exactly(tmp_path):
     truth = {"MRN111": 1, "MRN222": 0, "MRN333": 0, "(no MRN) d1": 1}
     from accio.research import norm_id
     labels, _ = collect_labels((c, truth[design["crosswalk"][norm_id(c)]]) for c in codes)
-    internal = translate_labels(labels, design)
+    # 1.8.7: translation only with the workbook's provenance (the unverified call is refused)
+    from accio.research import MAPPING_DIGEST, KeyMismatchError, translate_verified
+    with pytest.raises(KeyMismatchError):
+        translate_labels(labels, design)
+    about = {r[0]: r[1] for r in load_workbook(path)["About"].iter_rows(values_only=True)}
+    wbinfo = {"Design ID": about["Design ID"], MAPPING_DIGEST: about[MAPPING_DIGEST], "ids": codes}
+    internal = translate_verified(labels, design, wbinfo)
     assert set(internal) == {k for k in truth}
     prov = provenance(design, res, POL, internal, d["Design ID"])
     assert prov["verified"], prov["reasons"]
     v = validate(res, internal, REVIEW_ID, design=DESIGN_ACCIO, provenance=prov, policy=POL)
     assert v.get("weighted")
-    # an unknown code is never silently matched to someone
-    stray = translate_labels({"RV-9999": True}, design)
-    assert set(stray) == {"RV-9999"}
+    # an unknown code is never matched to someone: since 1.8.6/1.8.7 it is refused outright
+    with pytest.raises(KeyMismatchError):
+        translate_verified({"RV-9999": True}, design, wbinfo)
 
 
 # --- dates ----------------------------------------------------------------------------------------------------

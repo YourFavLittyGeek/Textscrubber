@@ -469,17 +469,24 @@ def translate_states(states, design, workbook):
             "unrecognised": {tr(k) for k in states["unrecognised"]}, "repeated": states["repeated"]}
 
 
-def translate_labels(labels, design):
-    """UNVERIFIED lookup kept for compatibility with 1.8.5 callers: it does NOT check that the key belongs to the
-    workbook, so it must not be used to import reviewer labels (use translate_verified, which the GUI uses).
-    Review codes shown to the reviewer (RV-0001) back to the internal review IDs, using the key file's
-    crosswalk. IDs that are not codes (older, non-pseudonymous workbooks) are kept as they are; a code that is
-    not in the crosswalk stays a code and is reported as an unmatched label."""
-    cw = design.get("crosswalk") or {}
-    out = {}
-    for k, v in labels.items():
-        out[cw.get(norm_id(k), k)] = v
-    return out
+def translate_labels(labels, design, workbook=None):
+    """DEPRECATED compatibility entry point; there is ONE identity translation, translate_verified.
+    With the workbook's provenance (Design ID, mapping digest, every ID in its ID column) it simply calls
+    translate_verified. Without it, it is only allowed for a key that maps nothing (legacy MRN-based keys and
+    non-pseudonymous exports, whose review IDs ARE the internal IDs): any key with review codes raises
+    KeyMismatchError, so a coded workbook can never be translated without verification, and there is no
+    fallback to MRN or other identifiers."""
+    import warnings
+    warnings.warn("translate_labels is deprecated; use translate_verified(labels, key_design, workbook)",
+                  DeprecationWarning, stacklevel=2)
+    if workbook is not None:
+        return translate_verified(labels, design, workbook)
+    rows = design.get("crosswalk_rows") or []
+    if any(r.get("Review ID shown") != r.get("Review ID") for r in rows) or any(
+            norm_id(k) != norm_id(v) for k, v in (design.get("crosswalk") or {}).items()):
+        raise KeyMismatchError("This key maps review codes: labels can only be translated together with the "
+                               "reviewer workbook's provenance (translate_verified). Nothing was translated.")
+    return dict(labels)
 
 
 def strata_rows(eligible_counts, sampled_counts, requested=None):
