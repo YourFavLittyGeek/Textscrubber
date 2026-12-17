@@ -94,6 +94,14 @@ UNCERTAIN_RE = re.compile(r"(?:(?<![\w])(?:" + "|".join(UNCERTAIN[:-1]) + r")(?!
 PROBABLE_RE = _cue_regex(PROBABLE)
 PSEUDO_RE = _cue_regex(PSEUDO_NEG)
 EXPERIENCER_RE = _cue_regex(EXPERIENCER)
+PATIENT_SUBJECT_RE = re.compile(r"\b(?:the patient|patient|in the patient|this patient|he|she|they)\b"
+                                r"(?!'s)(?! ?(?:'s|s'))", re.IGNORECASE)
+
+
+def EXPERIENCER_RE_LAST(text):
+    """End of the last other-person cue in text (0 if none)."""
+    ms = list(EXPERIENCER_RE.finditer(text))
+    return ms[-1].end() if ms else 0
 HIST_RE = _cue_regex(HISTORICAL)
 SCOPE_RE = re.compile(SCOPE_BREAK, re.IGNORECASE)
 
@@ -430,7 +438,10 @@ class Profile:
         w = word.lower()
         if w in self.fuzzy_cache:
             return self.fuzzy_cache[w]
-        found = None
+        # every candidate within the typo limit; accepted only if the closest ones all belong to ONE concept.
+        # A word equally close to two concepts' terms is ambiguous and is not matched (it was the first
+        # candidate in profile order before, which made the result depend on concept order).
+        cands = []
         for concept, stem, prefix in self.fuzzy_vocab:
             cand = w[:len(stem) + 1] if prefix else w
             if abs(len(cand) - len(stem)) > 2:
@@ -439,9 +450,16 @@ class Profile:
             d = edit_distance(cand, stem, limit)
             if prefix and d > limit:
                 d = edit_distance(w[:len(stem)], stem, limit)
-            if 0 < d <= limit:
-                found = concept
+            if d == 0:
+                cands = []          # an exact term match is handled by the regex search, never as a typo
                 break
+            if d <= limit:
+                cands.append((d, concept))
+        found = None
+        if cands:
+            best = min(d for d, _c in cands)
+            concepts = {c for d, c in cands if d == best}
+            found = concepts.pop() if len(concepts) == 1 else None
         self.fuzzy_cache[w] = found
         return found
 
@@ -479,9 +497,12 @@ class Hit:
     other_person: bool = False
     fuzzy: bool = False          # matched despite a spelling mistake
     change: str = ""             # new / increased / decreased / stable / resolved
+    nested_in: str = ""          # inside a longer matched term: shown as evidence, scores 0
 
     @property
     def status(self) -> str:
+        if self.nested_in:
+            return f"part of “{self.nested_in}” (0 points)"
         if self.negated:
             return "negated"
         if self.other_person:
@@ -586,9 +607,13 @@ def _context(sentence: str, rel_start: int, rel_end: int):
     probable = (not uncertain) and (bool(PROBABLE_RE.search(win)) or bool(PROBABLE_RE.search(after_scope[:30])))
     historical = pseudo or bool(HIST_RE.search(before[-60:])) or bool(
         re.search(r"(?:has|have) resolved|unchanged|stable", after_scope[:50], re.I))
-    other = bool(EXPERIENCER_RE.search(sentence[:rel_start]))
-    # "cannot exclude X" is uncertainty, not negation
-    if negated and re.search(r"can ?not (?:be )?(?:exclude|rule)|cannot exclude|not excluded", sentence, re.I):
+    # another person's finding only within the same clause, and not once the patient is named again
+    # ("Father had CAA; patient has cSS": the cSS belongs to the patient)
+    other = bool(EXPERIENCER_RE.search(before)) and not PATIENT_SUBJECT_RE.search(
+        before[EXPERIENCER_RE_LAST(before):])
+    # "cannot exclude X" is uncertainty, not negation - only for the mention it refers to
+    if negated and re.search(r"can ?not (?:be )?(?:exclude|rule)|cannot exclude|not excluded",
+                             win + " " + after_scope[:40], re.I):
         negated, uncertain = False, True
     return negated, uncertain, probable, historical, other
 
@@ -686,11 +711,17 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
     hits.sort(key=lambda h: (h.start, -(h.end - h.start)))
     # sorted by start, longest first: a hit is nested iff it ends within the furthest end seen so far
     # (O(n log n); the earlier pairwise check took 9 s on a 1 MB report)
-    dedup, reach = [], -1
+    # The nested hit is kept as evidence (0 points) so a reviewer can see it was recognised; scoring is unchanged
+    # (counting both would score "CAA-related inflammation" as CAA-ri plus CAA).
+    dedup, reach, outer = [], -1, None
     for h in hits:
         if h.end <= reach:
+            if h.concept != outer.concept:
+                h.nested_in, h.contribution = outer.term, 0.0
+                dedup.append(h)
             continue
         dedup.append(h)
+        outer = h
         reach = max(reach, h.end)
     hits = dedup
 

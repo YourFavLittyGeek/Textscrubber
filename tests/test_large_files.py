@@ -80,17 +80,20 @@ def test_warnings_flag_id_column_as_text():
 
 
 def test_read_table_extra_text_keep_and_filters(tmp_path):
+    from accio.dates import DMY
+    from accio.pipeline import prepare_reports
     p = _messy(tmp_path)
-    skipped = {}
-    rows = list(ingest.read_table(p, "Findings", "MRN", date_col="Exam date", exam_col="Exam",
-                                  also_text=["Impression"], carry=["Ward"], header_row=3,
-                                  filters={"date_from": "01/01/2020", "exam_contains": "mri, mr head"},
-                                  skipped=skipped))
+    mapping = {"Report text": "Findings", "MRN": "MRN", "Report date": "Exam date", "Exam": "Exam",
+               "Also search": ["Impression"], "Keep": ["Ward"], "Header row": 3,
+               "Filters": {"date_from": "01/01/2020", "exam_contains": "mri, mr head"}}
+    prep = prepare_reports(p, True, mapping, date_order=DMY)
+    rows = prep.reports
     assert [r[0] for r in rows] == ["001", "004"]        # 002 too early, 003 is CT, 005 has no text
     assert "IMPRESSION:\nSmall aneurysm." in rows[0][2]
     assert rows[1][2] == "IMPRESSION:\nMicrobleeds." and rows[0][3]["Ward"] == "Neuro"
-    assert skipped == {"empty": 1, "filtered": 2}
-    assert rows[0][1].endswith("row 4")
+    assert prep.flow == {"rows": 5, "empty": 1, "filtered": 2, "unreadable": 0}
+    assert rows[0][1].endswith("row 4") and rows[0][3]["Report date"] == "2021-03-05"
+    assert rows[0][3]["Report date (as written)"] == "05/03/2021"
 
 
 def test_measurements_and_export_columns(tmp_path):

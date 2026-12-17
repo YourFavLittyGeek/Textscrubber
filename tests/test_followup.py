@@ -18,20 +18,70 @@ def rep(mrn, date, text, row, acc=""):
     return (mrn, f"f.xlsx row {row}", text, meta)
 
 
-def test_duplicates_found_and_removed():
-    reps = [rep("001234", "2021-01-01", "A 5 mm aneurysm.", 2, "A1"),
-            rep("1234", "2021-01-01", "a 5mm  ANEURYSM", 3, "A9"),           # same patient, same text -> exact
-            rep("1234", "2022-01-01", "A 6 mm aneurysm.", 4, "A2"),          # follow-up, NOT a duplicate
-            rep("1234", "2022-01-01", "A 6 mm aneurysm. Addendum: neck 3 mm.", 5, "A2"),  # same accession
-            rep("777", "2022-01-01", "Normal.", 6),
-            rep("777", "2022-01-01", "Normal. No aneurysm.", 7)]             # contained, same date
-    out, removed, counts = followup.apply_duplicates(reps, "remove")
-    assert [r[1][-5:] for r in out] == ["row 2", "row 5", "row 7"]
-    assert counts == {"Exact duplicate": 1, "Earlier version (same accession)": 1,
-                      "Earlier version (same date, text contained)": 1}
-    marked, _r, _c = followup.apply_duplicates(reps, "mark")
-    assert len(marked) == 6 and marked[1][3]["Duplicate"] == "Exact duplicate of row 2"
+def _status(reps):
+    return {i: st for i, (st, _k) in followup.find_duplicates(reps).items()}
+
+
+def test_same_patient_same_date_same_text_is_duplicate():
+    reps = [rep("001234", "2021-01-01", "A 5 mm aneurysm.", 2), rep("1234", "2021-01-01", "a 5mm  ANEURYSM", 3)]
+    assert _status(reps) == {1: "Exact duplicate (same patient, date and text)"}
+
+
+def test_same_text_different_date_is_followup_not_duplicate():
+    reps = [rep("1", "2021-01-01", "Normal study.", 2), rep("1", "2022-01-01", "Normal study.", 3)]
+    st = _status(reps)
+    assert st[1].startswith("Same text as another report of this patient on a different date")
+    out, removed, _c = followup.apply_duplicates(reps, "remove")
+    assert len(out) == 2 and not removed                      # longitudinal report retained
+
+
+def test_missing_mrn_never_merges_patients():
+    reps = [("a", "f row 2", "Normal study.", {}), ("b", "f row 3", "Normal study.", {}),
+            ("c", "f row 4", "Normal study.", {"MRN": ""})]
+    out, removed, _c = followup.apply_duplicates(reps, "remove")
+    assert len(out) == 3 and not removed
+    assert all("MRN missing" in r[3]["Duplicate check"] for r in out)
+    res = [engine.analyze(r[2], ANEURYSM, r[0], r[1], r[3]) for r in out]
+    from accio.research import patient_rollup
+    assert len(patient_rollup(res)) == 3                      # three unknown patients, not one
+    assert followup.measurement_followup(res, ANEURYSM) == []  # no follow-up without identity
+
+
+def test_identical_text_in_different_patients_is_only_flagged():
+    reps = [rep("1", "2021-01-01", "Normal study.", 2), rep("2", "2021-01-01", "Normal study.", 3)]
+    out, removed, _c = followup.apply_duplicates(reps, "remove")
+    assert len(out) == 2 and not removed and "different patient" in out[1][3]["Duplicate check"]
+
+
+def test_same_accession_versions_and_conflicts():
+    same = [rep("1", "2022-01-01", "A 6 mm aneurysm.", 4, "A2"),
+            rep("1", "2022-01-01", "A 6 mm aneurysm. Addendum: neck 3 mm.", 5, "A2")]
+    assert _status(same) == {0: "Earlier version (same accession, same patient)"}
+    clash = [rep("1", "2022-01-01", "Text one.", 4, "A9"), rep("2", "2022-01-01", "Text two.", 5, "A9")]
+    st = _status(clash)
+    assert set(st.values()) == {"Same accession number but different MRN (check)"}
+    out, removed, _c = followup.apply_duplicates(clash, "remove")
+    assert len(out) == 2 and not removed
+
+
+def test_identical_files_with_different_names():
+    reps = [("a", "a.pdf", "Report text.", {"File SHA-256": "x"}), ("b", "copy of a.pdf", "Report text.",
+                                                                    {"File SHA-256": "x"})]
+    out, removed, _c = followup.apply_duplicates(reps, "remove")
+    assert [r[1] for r in out] == ["a.pdf"] and removed[0][2] == "Identical file"
+
+
+def test_contained_same_day_and_mark_mode_keeps_everything():
+    reps = [rep("777", "2022-01-01", "Normal.", 6), rep("777", "2022-01-01", "Normal. No aneurysm.", 7)]
+    assert _status(reps) == {0: "Earlier version (same patient and date, text contained in a later version)"}
+    out, removed, _c = followup.apply_duplicates(reps)        # default is mark: nothing removed
+    assert len(out) == 2 and not removed and out[0][3]["Duplicate"].startswith("Earlier version")
     assert followup.apply_duplicates(reps, "keep")[0] == reps
+
+
+def test_duplicate_detection_is_reproducible():
+    reps = [rep(str(i % 3), f"2021-0{1 + i % 2}-01", "Normal." if i % 2 else "Aneurysm 4 mm.", i) for i in range(12)]
+    assert followup.find_duplicates(reps) == followup.find_duplicates(list(reps))
 
 
 def test_trend_rules():

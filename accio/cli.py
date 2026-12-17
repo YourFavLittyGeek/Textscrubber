@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 
 from .engine import Profile, analyze, analyze_many
-from .followup import apply_duplicates
+from .pipeline import prepare_reports
 from .export import export
 from .ingest import read_folder, read_table
 from .research import sha256_file
@@ -26,8 +26,10 @@ def main():
     ap.add_argument("--date-from")
     ap.add_argument("--date-to")
     ap.add_argument("--exam-contains", help="comma-separated words; keep reports whose exam name has any")
-    ap.add_argument("--duplicates", choices=["remove", "mark", "keep"], default="remove",
-                    help="duplicate reports of the same patient (default: remove)")
+    ap.add_argument("--duplicates", choices=["mark", "remove", "keep"], default="mark",
+                    help="mark (default) keeps every report and labels duplicates; remove moves confirmed ones out")
+    ap.add_argument("--date-order", choices=["auto", "day-first", "month-first"], default="auto",
+                    help="how to read dates like 04/03/2026 (auto: from the column; ambiguous ones are flagged)")
     ap.add_argument("--no-followup", action="store_true", help="skip the follow-up-over-time sheets")
     ap.add_argument("--stable-pct", type=float, default=10.0, help="follow-up: change within this %% is stable")
     ap.add_argument("--deid", action="store_true", help="de-identify report text in the Excel file")
@@ -37,21 +39,20 @@ def main():
 
     prof = Profile.load(a.profile)
     src = Path(a.input)
-    if src.is_dir():
-        reports = read_folder(src)
-    else:
+    filters = {}
+    if not src.is_dir():
         if not a.text_col:
             ap.error("--text-col is required for spreadsheets")
         filters = {k: v for k, v in (("date_from", a.date_from), ("date_to", a.date_to),
                                      ("exam_contains", a.exam_contains)) if v}
-    skipped = {}
-    if not src.is_dir():
-        reports = read_table(src, a.text_col, a.id_col, a.sheet, a.accession_col, a.date_col, exam_col=a.exam_col,
-                             also_text=a.also_text, carry=a.keep, header_row=a.header_row, filters=filters,
-                             skipped=skipped)
-    reports = list(reports)
-    flow = {"rows": len(reports) + sum(skipped.values()), **skipped}
-    reports, removed, dup_counts = apply_duplicates(reports, a.duplicates)
+    mapping = {} if src.is_dir() else {
+        "Report text": a.text_col, "MRN": a.id_col, "Accession": a.accession_col, "Report date": a.date_col,
+        "Exam": a.exam_col, "Also search": a.also_text, "Keep": a.keep, "Header row": a.header_row,
+        "Filters": filters, "Date order": a.date_order}
+    prep = prepare_reports(src, not src.is_dir(), mapping, a.sheet, a.date_order, a.duplicates)
+    reports, removed, flow = prep.reports, prep.removed, prep.flow
+    for p in prep.problems:
+        print(f"not analysed: {p['File']}: {p['Status']} {p['Detail']}")
     results = analyze_many(reports, prof)
     for path in a.also_profile:
         xp = Profile.load(path)
@@ -62,9 +63,9 @@ def main():
                 "Input SHA-256": sha256_file(src), "Sheet": a.sheet or "", "Run from": "command line",
                 "Column mapping": "" if src.is_dir() else
                 f"Report text = {a.text_col}, MRN = {a.id_col}, Accession = {a.accession_col}, Date = {a.date_col}"}
-    run_info["Duplicate reports"] = f"{a.duplicates}: " + (", ".join(f"{v} {k.lower()}" for k, v in
-                                                                      dup_counts.items()) or "none found")
+    run_info.update(prep.info)
     export(results, prof, a.output, include_text=not a.no_text, run_info=run_info, removed=removed, flow=flow,
+           problems=prep.problems,
            deid=a.deid, stable_pct=a.stable_pct, followup=not a.no_followup)
     counts = {k: sum(r.classification == k for r in results) for k in ("Likely", "Possible", "Unlikely")}
     print(f"{len(results)} reports -> {a.output}   {counts}")

@@ -19,7 +19,7 @@ import customtkinter as ctk
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import export, export_review, export_validation
-from .followup import apply_duplicates
+from .pipeline import prepare_reports
 from .research import inter_rater, learn_weights, parse_label, review_sample, sha256_file, validate
 from .project import AUTOSAVE_NAME, load_project, save_project
 from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
@@ -472,6 +472,14 @@ class ColumnMapper(ctk.CTkToplevel):
         self.hrow = tk.StringVar(value="1")
         option_menu(bar, ["none"] + [str(i) for i in range(1, 11)], self.hrow, lambda _: self._apply(),
                     width=80).pack(side="left")
+        ctk.CTkLabel(bar, text="Dates are", font=F(12), text_color=MUTED).pack(side="left", padx=(18, 8))
+        self.date_labels = {"Auto-detect from the column": "auto", "Day first (31/12/2025)": "day-first",
+                            "Month first (12/31/2025)": "month-first"}
+        inv = {v: k for k, v in self.date_labels.items()}
+        self.date_order = tk.StringVar(value=inv.get(self.initial.get("Date order", "auto"),
+                                                     "Auto-detect from the column"))
+        option_menu(bar, list(self.date_labels), self.date_order, lambda _: self._refresh(),
+                    width=230).pack(side="left")
         self.find = entry(bar, width=220, placeholder_text="Find a column…")
         self.find.pack(side="right")
         self.find.bind("<KeyRelease>", lambda _e: self._filter_cols())
@@ -703,6 +711,7 @@ class ColumnMapper(ctk.CTkToplevel):
         m["Also search"] = [h for h in self.header if h in self.also and self.role.get(h) != "Report text"]
         m["Keep"] = [h for h in self.header if h in self.keep and h not in self.role]
         m["Header row"] = self._header_row()
+        m["Date order"] = self.date_labels[self.date_order.get()]
         f = {k: (e.get().strip() if str(e.cget("state")) == "normal" else self.initial.get("Filters", {}).get(k, ""))
              for k, e in (("date_from", self.e_from), ("date_to", self.e_to), ("exam_contains", self.e_exam))}
         m["Filters"] = {k: v for k, v in f.items() if v}
@@ -730,6 +739,20 @@ class ColumnMapper(ctk.CTkToplevel):
         missing = [lbl for k, lbl, req in ROLES if req and k not in m]
         self.err.configure(text=("Still to choose: " + ", ".join(missing)) if missing else "")
         warn = mapping_warnings(m, self.header, self.data)
+        if "Report date" in m and m["Report date"] in self.header:
+            from .dates import AUTO, DMY, MDY, detect_order
+            vals = [r[self.header.index(m["Report date"])] for r in self.data]
+            found = detect_order(vals)
+            if m["Date order"] == AUTO:
+                if found == "conflict":
+                    warn.append("The date column mixes day-first and month-first dates; ambiguous ones (e.g. "
+                                "04/03/2026) will be flagged, not read.")
+                elif found is None and any(re.match(r"\s*\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}", v) for v in vals):
+                    warn.append("Dates like 04/03/2026 could be day-first or month-first and the first rows do "
+                                "not show which. Choose the date format, or they will be flagged as ambiguous.")
+            elif found in (DMY, MDY) and found != m["Date order"]:
+                warn.append(f"The first rows look {found} but the date format is set to {m['Date order']}; "
+                            "dates that contradict it will be flagged as invalid.")
         self.warn.configure(text="\n".join("⚠  " + w for w in warn))
         has_date, has_exam = "Report date" in m, "Exam" in m
         for e, ok in ((self.e_from, has_date), (self.e_to, has_date), (self.e_exam, has_exam)):
@@ -762,7 +785,7 @@ class ColumnMapper(ctk.CTkToplevel):
         self.destroy()
 
 
-RUN_DEFAULTS = {"dups": "Remove", "followup": True, "stable_pct": 10.0, "deid": False, "also": []}
+RUN_DEFAULTS = {"dups": "Mark", "followup": True, "stable_pct": 10.0, "deid": False, "also": []}
 
 
 def run_options() -> dict:
@@ -799,12 +822,15 @@ class RunOptionsDialog(ctk.CTkToplevel):
         c.pack(fill="x", **pad)
         ctk.CTkLabel(c, text="Duplicate reports", font=F(13, "bold"), text_color=TEXT).pack(anchor="w", padx=18,
                                                                                             pady=(12, 0))
-        ctk.CTkLabel(c, text="Same patient (MRN without spaces or leading zeros) with the same text, an earlier "
-                             "version of the same accession, or a same-day report contained in another. The same "
-                             "MRN on different dates is follow-up, never a duplicate.", font=F(11),
+        ctk.CTkLabel(c, text="Confirmed duplicates: the same patient (MRN without spaces or leading zeros) with the "
+                             "same date and text, an earlier version of the same accession, a same-day report "
+                             "contained in another, or an identical file. Mark keeps every report and labels them; "
+                             "Remove moves confirmed duplicates to a separate sheet. Reports without an MRN, the "
+                             "same text on another date, or in another patient are only flagged, never removed.",
+                     font=F(11),
                      text_color=MUTED, wraplength=680, justify="left").pack(anchor="w", padx=18)
         self.dups = tk.StringVar(value=o["dups"])
-        seg(c, ["Remove", "Mark", "Keep all"], variable=self.dups).pack(anchor="w", padx=18, pady=(8, 14))
+        seg(c, ["Mark", "Remove", "Keep all"], variable=self.dups).pack(anchor="w", padx=18, pady=(8, 14))
 
         c = card(self)
         c.pack(fill="x", **pad)
@@ -2038,22 +2064,14 @@ class AccioApp(ctk.CTk):
         opts = opts or dict(RUN_DEFAULTS)
         try:
             t0 = datetime.now()
-            if is_table:
-                skipped = {}
-                reports = list(read_table(src, mapping["Report text"], mapping.get("MRN"), sheet,
-                                          mapping.get("Accession"), mapping.get("Report date"),
-                                          exam_col=mapping.get("Exam"), also_text=mapping.get("Also search", ()),
-                                          carry=mapping.get("Keep", ()), header_row=mapping.get("Header row", 1),
-                                          filters=mapping.get("Filters"), skipped=skipped))
-            else:
-                skipped = {}
-                reports = list(read_folder(src))
-            if not reports:
-                raise ValueError("No reports were found in the selected input.")
-            flow = {"rows": len(reports) + skipped.get("empty", 0) + skipped.get("filtered", 0),
-                    "empty": skipped.get("empty", 0), "filtered": skipped.get("filtered", 0)}
             mode = {"Remove": "remove", "Mark": "mark"}.get(opts["dups"], "keep")
-            reports, removed, dup_counts = apply_duplicates(reports, mode)
+            prep = prepare_reports(src, is_table, mapping if is_table else {}, sheet,
+                                   dup_mode=mode)
+            reports, removed, flow = prep.reports, prep.removed, prep.flow
+            if not reports:
+                raise ValueError("No reports could be analysed in the selected input."
+                                 + (f"\n{len(prep.problems)} document(s) could not be read (scanned, empty, "
+                                    "password-protected or failed)." if prep.problems else ""))
 
             def prog(i, n):
                 if i % 25 == 0 or i == n:
@@ -2078,12 +2096,12 @@ class AccioApp(ctk.CTk):
                     "Also searched": ", ".join(mapping.get("Also search", [])) or "none",
                     "Columns kept": ", ".join(mapping.get("Keep", [])) or "none",
                     "Filters": describe_filters(mapping.get("Filters")) or "none",
-                    "Empty reports skipped": skipped.get("empty", 0),
-                    "Reports excluded by filters": skipped.get("filtered", 0)})
+                    "Empty reports skipped": flow["empty"],
+                    "Reports excluded by filters": flow["filtered"]})
+            run_info.update(prep.info)
             try:
-                run_info["Duplicate reports"] = (f"{opts['dups']}: " + (", ".join(
-                    f"{v} {k.lower()}" for k, v in dup_counts.items()) or "none found")) if mode != "keep" else "kept all"
                 export(results, prof, out, include_text=inc, run_info=run_info, removed=removed, flow=flow,
+                       problems=prep.problems,
                        deid=opts["deid"], stable_pct=opts["stable_pct"], followup=opts["followup"])
                 self.run_info, self.inc_text = run_info, inc
             except PermissionError:

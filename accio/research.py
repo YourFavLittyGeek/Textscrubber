@@ -40,20 +40,7 @@ def sha256_profile(profile) -> str:
 # --------------------------------------------------------------------------- #
 # Patient-level roll-up
 # --------------------------------------------------------------------------- #
-def date_key(v: str) -> str:
-    """Sortable ISO form of a report date. Text dates such as 04/03/2026 used to sort as text, so
-    "First Likely date" could pick the wrong report. Day/month order: dd/mm unless that is impossible."""
-    import re
-    s = str(v or "").strip()
-    m = re.match(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", s)
-    if m:
-        return f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}{s[m.end():]}"
-    m = re.match(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", s)
-    if m:
-        a, b = int(m[1]), int(m[2])
-        d, mo = (b, a) if b > 12 else (a, b)
-        return f"{m[3]}-{mo:02d}-{d:02d}{s[m.end():]}"
-    return s
+from .dates import date_key  # noqa: E402  (re-exported: one date reader for the whole app)
 
 
 def patient_rollup(results):
@@ -62,8 +49,8 @@ def patient_rollup(results):
     for r in results:
         if r.meta.get("Duplicate"):          # marked duplicate reports are not counted twice
             continue
-        raw = r.meta.get("MRN") or r.report_id
-        k = norm_id(raw)                       # "001234", "1234" and " 1234 " are one patient
+        raw = r.meta.get("MRN") or NO_MRN + (r.source or r.report_id)
+        k = patient_key(r)                       # "001234", "1234" and " 1234 " are one patient
         shown.setdefault(k, raw)
         by[k].append(r)
     rows = []
@@ -131,6 +118,17 @@ def metrics(pairs):
     return out
 
 
+NO_MRN = "(no MRN) "
+
+
+def patient_key(r) -> str:
+    """Identity used to group reports into patients. The normalised MRN when there is one; otherwise the
+    report's own source (file path or spreadsheet row), so a report without an MRN is its own unit and is never
+    merged with another unknown patient. Shown with the "(no MRN)" prefix in exports."""
+    mrn = str(r.meta.get("MRN") or "").strip()
+    return norm_id(mrn) if mrn else NO_MRN + (r.source or r.report_id)
+
+
 def norm_id(v) -> str:
     """Identifiers compared as text, ignoring spaces and the leading zeros Excel drops from numbers
     (label file "1234" must match report MRN "001234")."""
@@ -148,7 +146,7 @@ def match_labels(results, labels, key):
     if key == "MRN":
         best = {}
         for r in results:
-            k = norm_id(r.meta.get("MRN") or r.report_id)
+            k = patient_key(r)
             if k in lab and (k not in best or (RANK[r.classification], r.score) >
                              (RANK[best[k].classification], best[k].score)):
                 best[k] = r
@@ -190,7 +188,7 @@ def cohort_counts(results, key):
     if key == "MRN":
         best = {}
         for r in results:
-            k = norm_id(r.meta.get("MRN") or r.report_id)
+            k = patient_key(r)
             if k not in best or RANK[r.classification] > RANK[best[k]]:
                 best[k] = r.classification
         classes = best.values()
@@ -305,7 +303,7 @@ def inter_rater(results, labels1, labels2, key):
     labels2 = {norm_id(k): v for k, v in labels2.items()}
     common = [k for k in labels1 if k in labels2]
     # same rule as validate(): one row per patient (best report) or per accession
-    by_key = {norm_id(r.meta.get(key) if key != "MRN" else (r.meta.get("MRN") or r.report_id)): r
+    by_key = {(patient_key(r) if key == "MRN" else norm_id(r.meta.get(key))): r
               for r, _t in match_labels(results, {k: True for k in common}, key)}
     common_r = [k for k in common if k in by_key]
     r1 = [labels1[k] for k in common_r]

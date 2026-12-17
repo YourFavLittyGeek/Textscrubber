@@ -37,75 +37,143 @@ def _row_of(src: str) -> str:
     return f"row {m.group(1)}" if m else (src or "")
 
 
+
+# Statuses. Only CONFIRMED ones may be removed (and only when the user chooses Remove); the rest are flags for a
+# human to check. Report text alone never proves two reports belong to the same patient.
+CONFIRMED = ("Exact duplicate (same patient, date and text)",
+             "Earlier version (same accession, same patient)",
+             "Earlier version (same patient and date, text contained in a later version)",
+             "Identical file")
+FLAGS = ("Same text as another report of this patient on a different date (kept: follow-up)",
+         "Same text as another report of this patient, date missing (check)",
+         "Same accession number but different MRN (check)",
+         "Identical text, MRN missing (check; not removed)",
+         "Identical text in a different patient (template?; not removed)")
+CHECK_COL = "Duplicate check"
+
+
+def _meta(rep):
+    return rep[3] if len(rep) > 3 else {}
+
+
+def _pid(rep):
+    """Normalised MRN, or None. A missing MRN is unknown identity - it never matches another missing MRN."""
+    raw = str(_meta(rep).get("MRN") or "").strip()
+    return norm_id(raw) if raw else None
+
+
 def find_duplicates(reports):
-    """reports: list of (id, source, text, meta). Returns {index: (status, index_of_kept_report)}."""
-    groups = defaultdict(list)
+    """reports: list of (id, source, text, meta). Returns {index: (status, index_of_kept_report)} covering both
+    confirmed duplicates (CONFIRMED) and flags for review (FLAGS)."""
+    out: dict[int, tuple[str, int]] = {}
+
+    def mark(i, status, k):
+        if i not in out or (out[i][0] in FLAGS and status in CONFIRMED):
+            out[i] = (status, k)
+
+    # 1. identical file content (folder input): same bytes = same document, whatever its name
+    by_hash = defaultdict(list)
     for i, rep in enumerate(reports):
-        meta = rep[3] if len(rep) > 3 else {}
-        groups[norm_id(meta.get("MRN", "")) if meta.get("MRN") else ""].append(i)
-    dup: dict[int, tuple[str, int]] = {}
-    for _mrn, idx in groups.items():
-        # 1. identical text
-        seen: dict[str, int] = {}
-        for i in idx:
-            k = _norm_text(reports[i][2])
-            if k in seen:
-                dup[i] = ("Exact duplicate", seen[k])
+        h = _meta(rep).get("File SHA-256")
+        if h:
+            by_hash[h].append(i)
+    for members in by_hash.values():
+        for i in members[1:]:
+            mark(i, "Identical file", members[0])
+
+    # 2. same accession number
+    by_acc = defaultdict(list)
+    for i, rep in enumerate(reports):
+        acc = str(_meta(rep).get("Accession", "")).strip().upper()
+        if acc and i not in out:
+            by_acc[acc].append(i)
+    for members in by_acc.values():
+        if len(members) < 2:
+            continue
+        pids = {_pid(reports[i]) for i in members} - {None}
+        if len(pids) > 1:
+            for i in members:
+                mark(i, "Same accession number but different MRN (check)", members[0])
+            continue
+        if None in {_pid(reports[i]) for i in members}:
+            continue        # cannot confirm the same patient; the text checks below still apply
+        keep = max(members, key=lambda i: (len(reports[i][2]), i))   # final / addended version is longest
+        for i in members:
+            if i != keep:
+                mark(i, "Earlier version (same accession, same patient)", keep)
+
+    # 3. text within the same patient; 4. identical text without a usable identity
+    by_text = defaultdict(list)
+    for i, rep in enumerate(reports):
+        k = _norm_text(rep[2])
+        if k and i not in out:
+            by_text[k].append(i)
+    for members in by_text.values():
+        if len(members) < 2:
+            continue
+        first_of_patient = {}
+        for i in members:
+            pid = _pid(reports[i])
+            if pid is None:
+                others = [j for j in members if j != i]
+                mark(i, "Identical text, MRN missing (check; not removed)", others[0])
+                continue
+            if pid not in first_of_patient:
+                first_of_patient[pid] = i
+                continue
+            k = first_of_patient[pid]
+            d_i = date_key(_meta(reports[i]).get("Report date", ""))[:10]
+            d_k = date_key(_meta(reports[k]).get("Report date", ""))[:10]
+            if d_i and d_k and d_i == d_k:
+                mark(i, "Exact duplicate (same patient, date and text)", k)
+            elif d_i and d_k:
+                mark(i, "Same text as another report of this patient on a different date (kept: follow-up)", k)
             else:
-                seen[k] = i
-        live = [i for i in idx if i not in dup]
-        # 2. same accession, different text: keep the longest (the final / addended version)
-        by_acc = defaultdict(list)
-        for i in live:
-            acc = str((reports[i][3] if len(reports[i]) > 3 else {}).get("Accession", "")).strip()
-            if acc:
-                by_acc[acc.upper()].append(i)
-        for acc, members in by_acc.items():
-            if len(members) > 1:
-                keep = max(members, key=lambda i: (len(reports[i][2]), i))
-                for i in members:
-                    if i != keep:
-                        dup[i] = ("Earlier version (same accession)", keep)
-        live = [i for i in idx if i not in dup]
-        # 3. same patient and date, one text inside the other (report later amended)
-        if _mrn:
-            by_date = defaultdict(list)
-            for i in live:
-                d = date_key((reports[i][3] if len(reports[i]) > 3 else {}).get("Report date", ""))[:10]
-                if d:
-                    by_date[d].append(i)
-            for members in by_date.values():
-                members.sort(key=lambda i: -len(reports[i][2]))
-                texts = {i: _norm_text(reports[i][2]) for i in members}
-                for a_pos, a in enumerate(members):
-                    if a in dup:
-                        continue
-                    for b in members[a_pos + 1:]:
-                        if b not in dup and texts[b] and texts[b] in texts[a]:
-                            dup[b] = ("Earlier version (same date, text contained)", a)
-    return dup
+                mark(i, "Same text as another report of this patient, date missing (check)", k)
+        if len(first_of_patient) > 1:
+            firsts = sorted(first_of_patient.values())
+            for i in firsts[1:]:
+                mark(i, "Identical text in a different patient (template?; not removed)", firsts[0])
+
+    # 5. same patient and date, one text wholly inside another (report amended later)
+    by_day = defaultdict(list)
+    for i, rep in enumerate(reports):
+        pid = _pid(rep)
+        d = date_key(_meta(rep).get("Report date", ""))[:10]
+        if pid and d and (i not in out or out[i][0] in FLAGS):
+            by_day[(pid, d)].append(i)
+    for members in by_day.values():
+        members.sort(key=lambda i: -len(reports[i][2]))
+        texts = {i: _norm_text(reports[i][2]) for i in members}
+        for pos, a in enumerate(members):
+            if a in out and out[a][0] in CONFIRMED:
+                continue
+            for b in members[pos + 1:]:
+                if texts[b] and texts[b] != texts[a] and texts[b] in texts[a]:
+                    mark(b, "Earlier version (same patient and date, text contained in a later version)", a)
+    return out
 
 
-def apply_duplicates(reports, mode="remove"):
-    """mode: 'remove' (default), 'mark' or 'keep'. Returns (reports, removed_rows, counts).
-    removed_rows: [(source, meta, status, kept_source)] for the Duplicates sheet."""
+def apply_duplicates(reports, mode="mark"):
+    """mode: 'mark' (default: every report kept, statuses in the 'Duplicate' / 'Duplicate check' columns),
+    'remove' (confirmed duplicates moved to the Duplicates sheet, flags kept) or 'keep' (no checks).
+    Returns (reports, removed_rows, counts); removed_rows: [(source, meta, status, kept_source)]."""
     if mode == "keep":
         return list(reports), [], {}
     reports = list(reports)
-    dup = find_duplicates(reports)
+    found = find_duplicates(reports)
     counts = defaultdict(int)
-    removed = []
-    out = []
+    removed, out = [], []
     for i, rep in enumerate(reports):
-        if i in dup:
-            status, k = dup[i]
+        if i in found:
+            status, k = found[i]
             counts[status] += 1
             kept_src = reports[k][1]
-            if mode == "remove":
-                removed.append((rep[1], dict(rep[3]) if len(rep) > 3 else {}, status, kept_src))
+            if status in CONFIRMED and mode == "remove":
+                removed.append((rep[1], dict(_meta(rep)), status, kept_src))
                 continue
-            meta = dict(rep[3]) if len(rep) > 3 else {}
-            meta[DUP_COL] = f"{status} of {_row_of(kept_src)}"
+            meta = dict(_meta(rep))
+            meta[DUP_COL if status in CONFIRMED else CHECK_COL] = f"{status}: {_row_of(kept_src)}"
             rep = (rep[0], rep[1], rep[2], meta)
         out.append(rep)
     return out, removed, dict(counts)

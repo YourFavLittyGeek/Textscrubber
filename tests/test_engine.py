@@ -67,7 +67,11 @@ class Matching(unittest.TestCase):
 
     def test_nested_term_not_double_counted(self):
         r = analyze("IMPRESSION: CAA-related inflammation.", PROFILE)
-        self.assertEqual(len(r.hits), 1)
+        scored = [h for h in r.hits if not h.nested_in]
+        self.assertEqual(len(scored), 1)
+        nested = [h for h in r.hits if h.nested_in]          # kept as visible evidence, 0 points
+        self.assertTrue(all(h.contribution == 0 for h in nested))
+        self.assertEqual(set(r.found), {scored[0].concept})
 
 
 class Classification(unittest.TestCase):
@@ -113,7 +117,7 @@ class V13(unittest.TestCase):
         from accio.research import learn_weights
         pos = "IMPRESSION: Vasogenic edema with lobar microhemorrhages."
         neg = "IMPRESSION: Lobar microhemorrhages only."
-        res = [analyze(pos if i % 2 else neg, PROFILE, f"R{i}") for i in range(20)]
+        res = [analyze(pos if i % 2 else neg, PROFILE, f"R{i}", meta={"MRN": f"R{i}"}) for i in range(20)]
         labels = {f"R{i}": bool(i % 2) for i in range(20)}
         d, summary = learn_weights(res, labels, "MRN", PROFILE)
         self.assertEqual(summary["n"], 20)

@@ -85,29 +85,83 @@ def read_docx(path: Path) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", xml))
 
 
-def read_text_file(path: Path) -> str:
+EXTRACTED, EMPTY, SCANNED, PASSWORD, UNSUPPORTED, FAILED, PARTIAL = (
+    "extracted", "no text in file (not analysed)", "scanned PDF: OCR required (not analysed)",
+    "password-protected (not analysed)", "unsupported format (not analysed)", "extraction failed (not analysed)",
+    "partially extracted")
+
+
+def extract_document(path: Path):
+    """Return (text, status, detail). Text is "" unless status is EXTRACTED or PARTIAL.
+    A file that cannot be read is never turned into report text: earlier versions analysed the error message
+    itself, which then counted as an Unlikely report."""
     ext = path.suffix.lower()
-    if ext == ".docx":
-        return read_docx(path)
-    if ext == ".pdf":
-        from pypdf import PdfReader
-        return "\n".join((pg.extract_text() or "") for pg in PdfReader(str(path)).pages)
-    txt = decode_bytes(path.read_bytes())
-    if ext == ".rtf" and txt.lstrip().startswith("{\\rtf"):
-        txt = read_rtf(txt)
-    return txt
+    if ext not in DOC_EXT:
+        return "", UNSUPPORTED, ext
+    try:
+        if ext == ".pdf":
+            from pypdf import PdfReader
+            reader = PdfReader(str(path))
+            if reader.is_encrypted:
+                try:
+                    if not reader.decrypt(""):
+                        return "", PASSWORD, ""
+                except Exception:
+                    return "", PASSWORD, ""
+            pages = [(pg.extract_text() or "") for pg in reader.pages]
+            with_text = sum(1 for t in pages if len(t.strip()) >= 20)
+            text = "\n".join(pages)
+            if pages and with_text == 0:
+                return "", SCANNED, f"{len(pages)} page(s) without a text layer"
+            if with_text < len(pages):
+                return text, PARTIAL, f"{len(pages) - with_text} of {len(pages)} page(s) without text (scanned?)"
+        elif ext == ".docx":
+            text = read_docx(path)
+        else:
+            text = decode_bytes(path.read_bytes())
+            if ext == ".rtf" and text.lstrip().startswith("{\\rtf"):
+                text = read_rtf(text)
+    except Exception as e:      # a problem with the file, recorded and never analysed
+        return "", FAILED, f"{type(e).__name__}: {e}"
+    if not text.strip():
+        return "", EMPTY, ""
+    return text, EXTRACTED, ""
 
 
-def read_folder(folder: str | Path, recursive: bool = True):
-    """Yield (id, source, text) for every supported document in a folder."""
+def read_text_file(path: Path) -> str:
+    """Text of one document; raises ValueError when it cannot be read (see extract_document)."""
+    text, status, detail = extract_document(Path(path))
+    if status not in (EXTRACTED, PARTIAL):
+        raise ValueError(f"{status} {detail}".strip())
+    return text
+
+
+def read_folder(folder: str | Path, recursive: bool = True, problems: list | None = None):
+    """Yield (id, source, text, meta) for every readable document in a folder. Files that cannot be analysed
+    (scanned, empty, password-protected, failed, unsupported) are not yielded; they are appended to `problems`
+    as dicts (File, Status, Detail) so they are listed and counted instead of becoming Unlikely reports."""
+    import hashlib
     folder = Path(folder)
     files = folder.rglob("*") if recursive else folder.glob("*")
     for f in sorted(files):
-        if f.is_file() and f.suffix.lower() in DOC_EXT and not f.name.startswith("~$"):
-            try:
-                yield f.stem, str(f.relative_to(folder)), read_text_file(f)
-            except Exception as e:  # unreadable file -> still listed
-                yield f.stem, str(f.relative_to(folder)), f"[ACCIO: could not read file: {e}]"
+        if not f.is_file() or f.name.startswith(("~$", ".")):
+            continue
+        rel = str(f.relative_to(folder))
+        if f.suffix.lower() not in DOC_EXT:
+            if problems is not None:
+                problems.append({"File": rel, "Status": UNSUPPORTED, "Detail": f.suffix.lower() or "(none)"})
+            continue
+        text, status, detail = extract_document(f)
+        if status not in (EXTRACTED, PARTIAL):
+            if problems is not None:
+                problems.append({"File": rel, "Status": status, "Detail": detail})
+            continue
+        h = hashlib.sha256()
+        with open(f, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        meta = {"File SHA-256": h.hexdigest(), "Extraction status": status + (f" ({detail})" if detail else "")}
+        yield f.stem, rel, text, meta
 
 
 def _header_names(row) -> list[str]:
@@ -216,6 +270,11 @@ def guess_mapping(header, data):
     return {k: header[v] for k, v in m.items() if v is not None}
 
 
+def date_key_iso(v) -> str:
+    from .dates import date_key
+    return date_key(v)[:10]
+
+
 def col_letter(i: int) -> str:
     """0 -> A, 25 -> Z, 26 -> AA (as Excel shows it)."""
     out = ""
@@ -315,16 +374,20 @@ def mapping_warnings(mapping: dict, header, data) -> list[str]:
     return w
 
 
-def keep_report(meta: dict, filters: dict | None) -> bool:
-    """Optional filters chosen on the mapping screen: date range and exam-name words."""
+def keep_report(meta: dict, filters: dict | None, dates: bool = True) -> bool:
+    """Optional filters chosen on the mapping screen: date range and exam-name words. Date filters need the
+    column's date format, so the pipeline applies them after reading (dates=False while streaming)."""
     if not filters:
         return True
-    from .research import date_key
-    d = date_key(meta.get("Report date", ""))[:10]
-    if filters.get("date_from") and (not d or d < date_key(filters["date_from"])[:10]):
-        return False
-    if filters.get("date_to") and (not d or d > date_key(filters["date_to"])[:10]):
-        return False
+    if dates:
+        from .dates import DMY, parse_date
+        d = date_key_iso(meta.get("Report date", ""))
+        lo = parse_date(filters.get("date_from"), DMY)[0] if filters.get("date_from") else ""
+        hi = parse_date(filters.get("date_to"), DMY)[0] if filters.get("date_to") else ""
+        if lo and (not d or d < lo):
+            return False
+        if hi and (not d or d > hi[:10]):
+            return False
     words = [x.strip().lower() for x in str(filters.get("exam_contains", "")).split(",") if x.strip()]
     if words and not any(x in meta.get("Exam", "").lower() for x in words):
         return False
@@ -383,7 +446,7 @@ def read_table(path, text_col, id_col=None, sheet=None, accession_col=None, date
                 skipped["empty"] += 1
             continue
         meta = {k: cell(r, i) for k, i in idx.items() if i is not None}
-        if not keep_report(meta, filters):
+        if not keep_report(meta, filters, dates=False):
             if skipped is not None:
                 skipped["filtered"] += 1
             continue

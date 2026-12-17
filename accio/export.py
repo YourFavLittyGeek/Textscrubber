@@ -169,7 +169,7 @@ def _median_iqr(vals):
 
 
 def export(results, profile, path, include_text=True, run_info: dict | None = None, *, removed=None, flow=None,
-           deid=False, stable_pct=None, followup=True):
+           deid=False, stable_pct=None, followup=True, problems=None):
     """removed: duplicate reports left out [(source, meta, status, kept source)]. flow: counts before analysis
     (rows read, empty, filtered). deid: de-identify report text and sentences in this workbook."""
     from .followup import (STABLE_PCT_DEFAULT, class_paths, finding_followup, measurement_followup, timeline)
@@ -321,6 +321,10 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
             {"Removed report": src, "MRN": m.get("MRN", ""), "Accession": m.get("Accession", ""),
              "Report date": m.get("Report date", ""), "Why": why, "Kept report": kept}
             for src, m, why, kept in removed], {"Removed report": 26, "Kept report": 26, "Why": 40})
+
+    # ---------------- Documents that could not be analysed ----------------
+    if problems:
+        _dict_sheet(wb, "Not analysed", list(problems), {"File": 40, "Status": 42, "Detail": 50})
 
     # ---------------- Several profiles ----------------
     if others:
@@ -499,6 +503,8 @@ def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, dei
     steps = []
     if "rows" in flow:
         steps.append(("Rows / files read", flow["rows"]))
+    if flow.get("unreadable"):
+        steps.append(("  − documents that could not be read (see Not analysed)", flow["unreadable"]))
     if flow.get("empty"):
         steps.append(("  − rows with no report text", flow["empty"]))
     if flow.get("filtered"):
@@ -522,10 +528,13 @@ def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, dei
     by = {k: [d for d in prows if d["Patient classification"] == k] for k in ("Likely", "Possible", "Unlikely")}
     by["All"] = prows
     res_by_mrn = {}
-    from .research import norm_id
+    from .research import NO_MRN, patient_key
+    shown = {}
     for r in results:
         if not r.meta.get("Duplicate"):
-            res_by_mrn.setdefault(norm_id(r.meta.get("MRN") or r.report_id), []).append(r)
+            k = patient_key(r)
+            shown.setdefault(k, r.meta.get("MRN") or NO_MRN + (r.source or r.report_id))
+            res_by_mrn.setdefault(shown[k], []).append(r)
     head = _wcells(ss, ["", "Likely", "Possible", "Unlikely", "All"], fill=HEAD_FILL, font=HEAD_FONT)
     ss.append(head)
 
@@ -533,7 +542,7 @@ def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, dei
         ss.append(_wcells(ss, [label] + [fn(by[k]) for k in ("Likely", "Possible", "Unlikely", "All")]))
 
     def reps(group):
-        return [r for d in group for r in res_by_mrn.get(norm_id(d["MRN"]), [])]
+        return [r for d in group for r in res_by_mrn.get(d["MRN"], [])]
     line("Patients, n", lambda g: len(g))
     line("Reports per patient, median [IQR]", lambda g: _median_iqr([d["Reports"] for d in g]))
     line("Max score, median [IQR]", lambda g: _median_iqr([d["Max score"] for d in g]))

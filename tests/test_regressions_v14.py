@@ -251,11 +251,15 @@ class Research(unittest.TestCase):
         self.assertAlmostEqual(ir["Accio (Likely+Possible) vs Reviewer 1"], 1.0)
 
     def test_B18_text_dates_sort_chronologically(self):
-        self.assertLess(date_key("28/02/2026"), date_key("04/03/2026"))
-        self.assertLess(date_key("2025-12-31"), date_key("1/1/2026"))
-        rs = analyze_many([("x", "", "IMPRESSION: CAA-related inflammation. Vasogenic edema, microbleeds.",
-                            {"MRN": "9", "Report date": d}) for d in ("04/03/2026", "28/02/2026")], P)
-        self.assertEqual(patient_rollup(rs)[0]["First Likely date"], "28/02/2026")
+        # v1.8: ambiguous dates are no longer guessed; with the column's format known they sort correctly
+        from accio.dates import DMY, normalize_report_dates
+        self.assertEqual(date_key("04/03/2026"), "")
+        self.assertLess(date_key("2025-12-31"), date_key("13/1/2026"))
+        reps, _info = normalize_report_dates(
+            [("x", f"s{i}", "IMPRESSION: CAA-related inflammation. Vasogenic edema, microbleeds.",
+              {"MRN": "9", "Report date": d}) for i, d in enumerate(("04/03/2026", "28/02/2026"))], DMY)
+        rs = analyze_many(reps, P)
+        self.assertEqual(patient_rollup(rs)[0]["First Likely date"], "2026-02-28")
 
 
 if __name__ == "__main__":
