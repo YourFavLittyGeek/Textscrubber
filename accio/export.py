@@ -121,10 +121,59 @@ def _wheader(ws, cols, widths, n_rows):
     ws.append(_wcells(ws, cols, fill=HEAD_FILL, font=HEAD_FONT))
 
 
-def export(results, profile, path, include_text=True, run_info: dict | None = None):
+TREND_FILLS = {"Increased": PatternFill("solid", fgColor="F8CBAD"), "New": PatternFill("solid", fgColor="F8CBAD"),
+               "Decreased": PatternFill("solid", fgColor="C6EFCE"), "Resolved": PatternFill("solid", fgColor="C6EFCE"),
+               "Stable": PatternFill("solid", fgColor="DDEBF7"), "Persistent": PatternFill("solid", fgColor="DDEBF7"),
+               "Fluctuating": PatternFill("solid", fgColor="FFEB9C")}
+
+
+def _dict_sheet(wb, name, rows, widths=None, color_col=None, empty_note="Nothing to show."):
+    """A sheet from a list of dicts, streamed; color_col is coloured by TREND_FILLS / FILLS."""
+    ws = wb.create_sheet(name)
+    if not rows:
+        ws.append([empty_note])
+        return ws
+    cols = list(rows[0].keys())
+    for d in rows[1:]:
+        for k in d:
+            if k not in cols:
+                cols.append(k)
+    w = widths or {}
+    _wheader(ws, cols, [w.get(c, max(11, min(40, len(c) + 4))) for c in cols], len(rows))
+    ci = cols.index(color_col) + 1 if color_col in cols else 0
+    for d in rows:
+        ws.append(_wcells(ws, [d.get(c, "") for c in cols],
+                          fill=lambda i, d=d: (TREND_FILLS.get(d[color_col]) or FILLS.get(d[color_col]))
+                          if i == ci else None))
+    return ws
+
+
+def _median_iqr(vals):
+    v = sorted(x for x in vals if isinstance(x, (int, float)))
+    if not v:
+        return ""
+
+    def q(p):
+        k = (len(v) - 1) * p
+        f = int(k)
+        return v[f] + (v[min(f + 1, len(v) - 1)] - v[f]) * (k - f)
+    return f"{q(0.5):g} [{q(0.25):g}–{q(0.75):g}] (n={len(v)})"
+
+
+def export(results, profile, path, include_text=True, run_info: dict | None = None, *, removed=None, flow=None,
+           deid=False, stable_pct=None, followup=True):
+    """removed: duplicate reports left out [(source, meta, status, kept source)]. flow: counts before analysis
+    (rows read, empty, filtered). deid: de-identify report text and sentences in this workbook."""
+    from .followup import (STABLE_PCT_DEFAULT, class_paths, finding_followup, measurement_followup, timeline)
+    from .research import date_key
+    stable_pct = STABLE_PCT_DEFAULT if stable_pct is None else stable_pct
     """Results workbook, written as a STREAM (openpyxl write-only mode): rows go to disk as they are made.
     The earlier in-memory workbook needed ~3.4 GB for 50,000 reports and crashed the app on big sheets."""
     wb = Workbook(write_only=True)
+    shown = results
+    if deid:
+        from .deid import deidentify_result
+        shown = [deidentify_result(r) for r in results]
     counts = Counter(r.classification for r in results)
     n = max(len(results), 1)
     rows = patient_rollup(results)
@@ -168,14 +217,42 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     chart.height, chart.width = 7, 12
     sm.add_chart(chart, "H4")
 
+    paths = class_paths(results)
+    for d in rows:
+        d["Class over time"] = paths.get(d["MRN"], "")
+    mrows = measurement_followup(results, profile, stable_pct) if followup else []
+    frows = finding_followup(results, profile) if followup else []
+    trows = timeline(results, profile) if followup else []
+    by_mrn = {}
+    for d in mrows:
+        by_mrn.setdefault(d["MRN"], []).append(f"{d['Measurement']}: {d['Trend'].lower()} "
+                                                f"{d['First value']:g}→{d['Last value']:g}")
+    for d in rows:
+        d["Measurements over time"] = "; ".join(by_mrn.get(d["MRN"], []))
+
+    # ---------------- Study summary (flow, Table 1, methods) ----------------
+    _study_summary(wb, results, profile, rows, mrows, frows, removed or [], flow or {}, deid, stable_pct)
+
     # ---------------- Patients ----------------
     pt = wb.create_sheet("Patients")
     keys = list(rows[0].keys()) if rows else ["MRN"]
-    _wheader(pt, keys, [16, 9, 13, 14, 20, 10, 16, 20, 24], len(rows))
+    _wheader(pt, keys, [16, 9, 13, 14, 20, 10, 16, 20, 24, 30, 50], len(rows))
     ci = keys.index("Patient classification") + 1 if "Patient classification" in keys else 0
     for d in rows:
         pt.append(_wcells(pt, [d[k] for k in keys],
                           fill=lambda i, d=d: FILLS[d["Patient classification"]] if i == ci else None))
+
+    # ---------------- Follow-up over time ----------------
+    if followup and (mrows or getattr(profile, "measurements", [])):
+        _dict_sheet(wb, "Follow-up", mrows, {"MRN": 16, "Measurement": 26, "Values in date order": 60,
+                                              "First date": 13, "Last date": 13}, "Trend",
+                    "No measurement was found in any report.")
+    if followup and frows:
+        _dict_sheet(wb, "Follow-up findings", frows, {"MRN": 16, "Concept": 26, "Path": 30,
+                                                       "Change words used": 40}, "Status")
+    if followup and trows:
+        _dict_sheet(wb, "Timeline", trows, {"MRN": 16, "Report date": 13, "Source": 26, "Change words": 50,
+                                            "Exam": 22}, "Classification")
 
     # ---------------- Results ----------------
     ws = wb.create_sheet("Results")
@@ -183,15 +260,19 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     first = meta_keys or ["Report ID"]
     carried = list(dict.fromkeys(k for r in results for k in r.meta if k not in meta_keys))
     measures = [m.name for m in getattr(profile, "measurements", [])]
+    others = list(dict.fromkeys(k for r in results for k in getattr(r, "others", {})))
+    other_cols = [c for o in others for c in (f"{o}: class", f"{o}: score")]
     cols = first + ["Source", "Classification", "Score", "Requirement met",
-                    "Concepts found", "Key evidence", "Negated mentions", "Change over time"] + measures + carried
-    widths = [16] * len(first) + [24, 14, 8, 12, 40, 70, 40, 22] + [14] * len(measures) + [18] * len(carried)
+                    "Concepts found", "Key evidence", "Negated mentions", "Change over time"] + measures + carried \
+        + other_cols
+    widths = [16] * len(first) + [24, 14, 8, 12, 40, 70, 40, 22] + [14] * len(measures) + [18] * len(carried) \
+        + [16, 9] * len(others)
     cls_col = len(first) + 2
     if include_text:
         cols.append("Report (highlighted)")
         widths.append(90)
     _wheader(ws, cols, widths, len(results))
-    for r in results:
+    for r in shown:
         affirmed = [h for h in r.hits if not h.negated]
         evidence = " | ".join(dict.fromkeys(
             f"[{h.concept}] {h.sentence}" + (f" ({h.status})" if h.status != "affirmed" else "")
@@ -203,6 +284,9 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         row = ids + [r.source, r.classification, r.score, "Yes" if r.requirement_met else "No", concepts,
                      evidence, negated, changes]
         row += [getattr(r, "measures", {}).get(k, "") for k in measures] + [r.meta.get(k, "") for k in carried]
+        for o in others:
+            od = getattr(r, "others", {}).get(o, {})
+            row += [od.get("class", ""), od.get("score", "")]
         if include_text:
             row.append(_highlighted(r.text, r.hits))
         ws.append(_wcells(ws, row, fill=lambda i, r=r: FILLS.get(r.classification) if i == cls_col else None,
@@ -211,11 +295,32 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     # ---------------- Evidence ----------------
     ev = wb.create_sheet("Evidence")
     _wheader(ev, ["MRN / Report ID", "Accession", "Concept", "Matched text", "Status", "Change", "Section",
-                  "Points", "Sentence"], [16, 16, 22, 24, 18, 11, 12, 8, 100], sum(len(r.hits) for r in results))
-    for r in results:
+                  "Points", "Sentence"], [16, 16, 22, 24, 18, 11, 12, 8, 100], sum(len(r.hits) for r in shown))
+    for r in shown:
         for h in r.hits:
             ev.append(_wcells(ev, [r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), h.concept, h.term,
                                    h.status, h.change, h.section, h.contribution, h.sentence]))
+
+    # ---------------- Duplicates left out ----------------
+    if removed:
+        _dict_sheet(wb, "Duplicates removed", [
+            {"Removed report": src, "MRN": m.get("MRN", ""), "Accession": m.get("Accession", ""),
+             "Report date": m.get("Report date", ""), "Why": why, "Kept report": kept}
+            for src, m, why, kept in removed], {"Removed report": 26, "Kept report": 26, "Why": 40})
+
+    # ---------------- Several profiles ----------------
+    if others:
+        cmp_rows = []
+        for o in others:
+            for k in ("Likely", "Possible", "Unlikely"):
+                d = {"Profile": o, "Class": k,
+                     "Reports": sum(getattr(r, "others", {}).get(o, {}).get("class") == k for r in results)}
+                for k2 in ("Likely", "Possible", "Unlikely"):
+                    d[f"…and {profile.name}: {k2}"] = sum(
+                        getattr(r, "others", {}).get(o, {}).get("class") == k and r.classification == k2
+                        for r in results)
+                cmp_rows.append(d)
+        _dict_sheet(wb, "Profiles compared", cmp_rows, {"Profile": 30}, "Class")
 
     # ---------------- Run info (provenance) ----------------
     ri = wb.create_sheet("Run info")
@@ -223,6 +328,11 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
             "Profile": profile.name, "Profile SHA-256": sha256_profile(profile),
             "Reports analysed": len(results), "Unique patients": len(rows)}
     info.update(run_info or {})
+    if others:
+        info["Other profiles in this run"] = ", ".join(others)
+    info["Follow-up: stable if change within"] = f"{stable_pct:g}% of the first value (or the measurement's " \
+                                                 "minimum change, if larger)"
+    info["Report text de-identified in this file"] = "yes" if deid else "no"
     from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN
     info.update({"Weight: uncertain": F_UNCERTAIN, "Weight: probable": F_PROBABLE,
                  "Weight: historical": F_HISTORICAL, "Weight: clinical-history section": F_HISTORY_SECTION,
@@ -354,3 +464,106 @@ def export_review(sample, path):
         _append(key, [i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.classification, r.score])
     kb.save(key_path)
     return path, key_path
+
+
+def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, deid, stable_pct):
+    """Patient flow, a characteristics table by patient class, and a methods paragraph."""
+    from .research import date_key
+    ss = wb.create_sheet("Study summary")
+    for col, w in (("A", 44), ("B", 22), ("C", 22), ("D", 22), ("E", 22)):
+        ss.column_dimensions[col].width = w
+    bold = Font(bold=True, size=13, color=NAVY)
+
+    def title(t):
+        c = WriteOnlyCell(ss, value=t)
+        c.font = bold
+        ss.append([])
+        ss.append([c])
+
+    pc = Counter(d["Patient classification"] for d in prows)
+    title("Patient flow")
+    steps = []
+    if "rows" in flow:
+        steps.append(("Rows / files read", flow["rows"]))
+    if flow.get("empty"):
+        steps.append(("  − rows with no report text", flow["empty"]))
+    if flow.get("filtered"):
+        steps.append(("  − excluded by date / exam filters", flow["filtered"]))
+    if removed:
+        steps.append(("  − duplicate reports removed", len(removed)))
+    marked = sum(1 for r in results if r.meta.get("Duplicate"))
+    steps.append(("Reports analysed", len(results)))
+    if marked:
+        steps.append(("  of which marked as duplicates (not counted per patient)", marked))
+    steps.append(("Patients", len(prows)))
+    steps += [(f"  → {k}", pc.get(k, 0)) for k in ("Likely", "Possible", "Unlikely")]
+    steps.append(("Patients with 2 or more reports", sum(1 for d in prows if d["Reports"] > 1)))
+    for label, v in steps:
+        a, b = _wcells(ss, [label, v])
+        if label.startswith("  → "):
+            a.fill = FILLS[label[4:]]
+        ss.append([a, b])
+
+    title("Characteristics by patient classification")
+    by = {k: [d for d in prows if d["Patient classification"] == k] for k in ("Likely", "Possible", "Unlikely")}
+    by["All"] = prows
+    res_by_mrn = {}
+    from .research import norm_id
+    for r in results:
+        if not r.meta.get("Duplicate"):
+            res_by_mrn.setdefault(norm_id(r.meta.get("MRN") or r.report_id), []).append(r)
+    head = _wcells(ss, ["", "Likely", "Possible", "Unlikely", "All"], fill=HEAD_FILL, font=HEAD_FONT)
+    ss.append(head)
+
+    def line(label, fn):
+        ss.append(_wcells(ss, [label] + [fn(by[k]) for k in ("Likely", "Possible", "Unlikely", "All")]))
+
+    def reps(group):
+        return [r for d in group for r in res_by_mrn.get(norm_id(d["MRN"]), [])]
+    line("Patients, n", lambda g: len(g))
+    line("Reports per patient, median [IQR]", lambda g: _median_iqr([d["Reports"] for d in g]))
+    line("Max score, median [IQR]", lambda g: _median_iqr([d["Max score"] for d in g]))
+
+    def drange(g):
+        ds = sorted(date_key(r.meta.get("Report date", ""))[:10] for r in reps(g) if r.meta.get("Report date"))
+        return f"{ds[0]} to {ds[-1]}" if ds else ""
+    line("Report dates", drange)
+    if any(r.meta.get("Exam") for r in results):
+        line("Most common exams", lambda g: "; ".join(f"{e} ({n})" for e, n in Counter(
+            r.meta.get("Exam", "") for r in reps(g) if r.meta.get("Exam")).most_common(3)))
+    for m in getattr(profile, "measurements", []):
+        line(f"{m.name}: largest per patient, median [IQR]",
+             lambda g, m=m: _median_iqr([max(v) for v in ([r.measures[m.name] for r in reps([d])
+                                                            if m.name in r.measures] for d in g) if v]))
+        line(f"{m.name}: increased / stable / decreased over time", lambda g, m=m: (lambda t: (
+            f"{t['Increased']} / {t['Stable']} / {t['Decreased']}" if sum(t.values()) else ""))(Counter(
+                d["Trend"] for d in mrows if d["Measurement"] == m.name
+                and d["MRN"] in {x["MRN"] for x in g})))
+
+    title("Methods text (edit before use)")
+    parts = []
+    if removed or marked:
+        parts.append("Duplicate reports were identified within each patient (medical record numbers compared "
+                     "ignoring spaces and leading zeros): reports with identical text (ignoring case, spacing and "
+                     "punctuation), earlier versions of the same accession number (the longest report was kept "
+                     "as the final version), and reports on the same date whose text was wholly contained in "
+                     f"another; {len(removed) or marked} such reports were "
+                     f"{'excluded' if removed else 'flagged and not counted at patient level'}.")
+    if mrows or frows:
+        parts.append("For patients with more than one report, reports were ordered by date. For each "
+                     "measurement, the change from the first to the last available value was classified as "
+                     f"increased or decreased when it exceeded {stable_pct:g}% of the first value (or the "
+                     "measurement's predefined minimum change, if larger), and otherwise as stable; series that "
+                     "rose and fell beyond this margin with no net change were classified as fluctuating. "
+                     "Findings were classified as new, resolved or persistent by comparing the first and last "
+                     "report.")
+    if deid:
+        parts.append("Report text was de-identified with pattern rules (names after titles or labels, dates, "
+                     "telephone numbers, e-mail addresses, postcodes and long identification numbers) and checked "
+                     "manually before sharing.")
+    if not parts:
+        parts.append("See the Validate page for the classification methods paragraph.")
+    for ptxt in parts:
+        c = WriteOnlyCell(ss, value=ptxt)
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+        ss.append([c])

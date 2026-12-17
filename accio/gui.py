@@ -19,6 +19,7 @@ import customtkinter as ctk
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import export, export_review, export_validation
+from .followup import apply_duplicates
 from .research import inter_rater, learn_weights, parse_label, review_sample, sha256_file, validate
 from .project import AUTOSAVE_NAME, load_project, save_project
 from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
@@ -761,6 +762,119 @@ class ColumnMapper(ctk.CTkToplevel):
         self.destroy()
 
 
+RUN_DEFAULTS = {"dups": "Remove", "followup": True, "stable_pct": 10.0, "deid": False, "also": []}
+
+
+def run_options() -> dict:
+    o = dict(RUN_DEFAULTS)
+    o.update(load_settings().get("run_options", {}))
+    return o
+
+
+def describe_run_options(o, current=None) -> str:
+    also = [p for p in o.get("also", []) if p != current]
+    bits = [{"Remove": "duplicates removed", "Mark": "duplicates marked", "Keep all": "duplicates kept"}[o["dups"]],
+            f"follow-up on (stable ±{o['stable_pct']:g}%)" if o["followup"] else "follow-up off"]
+    if o["deid"]:
+        bits.append("text de-identified")
+    if also:
+        bits.append(f"+{len(also)} more profile{'s' if len(also) > 1 else ''}")
+    return " · ".join(bits)
+
+
+class RunOptionsDialog(ctk.CTkToplevel):
+    """Duplicates, follow-up over time, de-identification and extra profiles for the next run."""
+
+    def __init__(self, master, profile_names, current, on_done):
+        super().__init__(master, fg_color=BG)
+        self.title(f"{APP_NAME} – Run options")
+        self.geometry("760x800")
+        self.minsize(700, 760)
+        self.on_done = on_done
+        o = run_options()
+        pad = dict(padx=24, pady=(14, 0))
+        ctk.CTkLabel(self, text="Run options", font=F(19, "bold"), text_color=TEXT).pack(anchor="w", padx=24,
+                                                                                          pady=(18, 0))
+        c = card(self)
+        c.pack(fill="x", **pad)
+        ctk.CTkLabel(c, text="Duplicate reports", font=F(13, "bold"), text_color=TEXT).pack(anchor="w", padx=18,
+                                                                                            pady=(12, 0))
+        ctk.CTkLabel(c, text="Same patient (MRN without spaces or leading zeros) with the same text, an earlier "
+                             "version of the same accession, or a same-day report contained in another. The same "
+                             "MRN on different dates is follow-up, never a duplicate.", font=F(11),
+                     text_color=MUTED, wraplength=680, justify="left").pack(anchor="w", padx=18)
+        self.dups = tk.StringVar(value=o["dups"])
+        seg(c, ["Remove", "Mark", "Keep all"], variable=self.dups).pack(anchor="w", padx=18, pady=(8, 14))
+
+        c = card(self)
+        c.pack(fill="x", **pad)
+        self.fu = ctk.CTkSwitch(c, text="Follow-up over time (patients with several reports)", font=F(13, "bold"),
+                                text_color=TEXT, progress_color=ACCENT)
+        if o["followup"]:
+            self.fu.select()
+        self.fu.pack(anchor="w", padx=18, pady=(12, 0))
+        ctk.CTkLabel(c, text="Each patient's reports in date order: every measurement gets first → last value, "
+                             "change, change per year and Increased / Decreased / Stable / Fluctuating; every "
+                             "finding gets New / Resolved / Persistent.", font=F(11), text_color=MUTED,
+                     wraplength=680, justify="left").pack(anchor="w", padx=18)
+        r = ctk.CTkFrame(c, fg_color="transparent")
+        r.pack(anchor="w", padx=18, pady=(8, 14))
+        ctk.CTkLabel(r, text="Count as stable if the change is within", font=F(12), text_color=INK2).pack(side="left")
+        self.pct = entry(r, width=60)
+        self.pct.insert(0, f"{o['stable_pct']:g}")
+        self.pct.pack(side="left", padx=6)
+        ctk.CTkLabel(r, text="% of the first value", font=F(12), text_color=INK2).pack(side="left")
+
+        c = card(self)
+        c.pack(fill="x", **pad)
+        self.deid = tk.BooleanVar(value=o["deid"])
+        ctk.CTkCheckBox(c, text="De-identify report text in the Excel file", variable=self.deid, font=F(13, "bold"),
+                        text_color=TEXT, fg_color=ACCENT, checkbox_width=16, checkbox_height=16).pack(
+            anchor="w", padx=18, pady=(12, 0))
+        ctk.CTkLabel(c, text="Names after titles or labels, dates, phone numbers, e-mails, postcodes and long ID "
+                             "numbers in the text are replaced by [NAME], [DATE] … The MRN column is kept. Rules "
+                             "cannot catch everything: check before sharing.", font=F(11), text_color=MUTED,
+                     wraplength=680, justify="left").pack(anchor="w", padx=18, pady=(0, 14))
+
+        c = card(self)
+        c.pack(fill="x", **pad)
+        ctk.CTkLabel(c, text="Also run these profiles on the same reports", font=F(13, "bold"),
+                     text_color=TEXT).pack(anchor="w", padx=18, pady=(12, 0))
+        ctk.CTkLabel(c, text="Their class and score are added to Results, with a “Profiles compared” sheet.",
+                     font=F(11), text_color=MUTED).pack(anchor="w", padx=18)
+        box = ctk.CTkScrollableFrame(c, fg_color="transparent", height=110)
+        box.pack(fill="x", padx=12, pady=(4, 10))
+        self.also = {}
+        for n in profile_names:
+            if n == current or n.startswith("⚠"):
+                continue
+            v = tk.BooleanVar(value=n in o["also"])
+            ctk.CTkCheckBox(box, text=n, variable=v, font=F(12), text_color=TEXT, fg_color=ACCENT,
+                            checkbox_width=16, checkbox_height=16).pack(anchor="w", pady=2)
+            self.also[n] = v
+
+        bot = ctk.CTkFrame(self, fg_color="transparent")
+        bot.pack(fill="x", padx=24, pady=16)
+        accent_button(bot, "Save options", self._ok, width=160).pack(side="right")
+        ghost_button(bot, "Cancel", self.destroy, width=90).pack(side="right", padx=10)
+        self.err = ctk.CTkLabel(bot, text="", text_color=("#B91C1C", "#F87171"), font=F(12))
+        self.err.pack(side="left")
+        modal(self, master)
+
+    def _ok(self):
+        try:
+            pct = float(self.pct.get().replace(",", "."))
+            assert 0 <= pct <= 100
+        except (ValueError, AssertionError):
+            self.err.configure(text="Stable margin must be a number from 0 to 100.")
+            return
+        o = {"dups": self.dups.get(), "followup": bool(self.fu.get()), "stable_pct": pct,
+             "deid": bool(self.deid.get()), "also": [n for n, v in self.also.items() if v.get()]}
+        save_settings(run_options=o)
+        self.on_done(o)
+        self.destroy()
+
+
 # --------------------------------------------------------------------------- #
 # Labels dialog (validation)
 # --------------------------------------------------------------------------- #
@@ -859,6 +973,115 @@ class LabelsDialog(ctk.CTkToplevel):
 # --------------------------------------------------------------------------- #
 # Profile editor
 # --------------------------------------------------------------------------- #
+class SuggestTermsDialog(ctk.CTkToplevel):
+    """Suggest terms from example reports in a spreadsheet: a text column and a positive/negative label column."""
+
+    def __init__(self, master, existing, concept_names, on_add):
+        super().__init__(master, fg_color=BG)
+        self.title(f"{APP_NAME} – Suggest terms from examples")
+        self.geometry("900x760")
+        self.existing, self.on_add = existing, on_add
+        self.header, self.rows, self.checks = [], [], []
+        ctk.CTkLabel(self, text="Suggest terms from example reports", font=F(19, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=24, pady=(18, 0))
+        ctk.CTkLabel(self, text="Choose a spreadsheet with report text and a label column (yes/no, 1/0, positive/"
+                                "negative). Words and phrases much more common in positive reports are suggested. "
+                                "Plain counting, nothing leaves the computer.", font=F(12), text_color=MUTED,
+                     wraplength=840, justify="left").pack(anchor="w", padx=24)
+        top = card(self)
+        top.pack(fill="x", padx=24, pady=12)
+        r = ctk.CTkFrame(top, fg_color="transparent")
+        r.pack(fill="x", padx=18, pady=12)
+        ghost_button(r, "Choose spreadsheet…", self._pick, width=170).pack(side="left")
+        self.text_col, self.lab_col = tk.StringVar(), tk.StringVar()
+        ctk.CTkLabel(r, text="Text", font=F(12), text_color=MUTED).pack(side="left", padx=(16, 6))
+        self.tm = option_menu(r, [""], self.text_col, width=190)
+        self.tm.pack(side="left")
+        ctk.CTkLabel(r, text="Label", font=F(12), text_color=MUTED).pack(side="left", padx=(16, 6))
+        self.lm = option_menu(r, [""], self.lab_col, width=170)
+        self.lm.pack(side="left")
+        accent_button(r, "Suggest", self._run, width=100).pack(side="right")
+        self.info = ctk.CTkLabel(self, text="", font=F(12), text_color=INK2, anchor="w")
+        self.info.pack(fill="x", padx=24)
+        self.box = ctk.CTkScrollableFrame(self, fg_color=CARD, corner_radius=10)
+        self.box.pack(fill="both", expand=True, padx=24, pady=8)
+        bot = ctk.CTkFrame(self, fg_color="transparent")
+        bot.pack(fill="x", padx=24, pady=(4, 16))
+        ctk.CTkLabel(bot, text="Add ticked terms to", font=F(12), text_color=MUTED).pack(side="left")
+        self.target = tk.StringVar(value="New concept")
+        option_menu(bot, ["New concept", "New “points against” concept"] + list(concept_names), self.target,
+                    width=260).pack(side="left", padx=8)
+        accent_button(bot, "Add", self._add, width=90).pack(side="right")
+        ghost_button(bot, "Close", self.destroy, width=90).pack(side="right", padx=10)
+        modal(self, master)
+
+    def _pick(self):
+        p = filedialog.askopenfilename(parent=self, filetypes=[("Spreadsheets", "*.xlsx *.xlsm *.csv")])
+        if not p:
+            return
+        from .ingest import _header_names, _table_rows
+        try:
+            rows = _table_rows(Path(p))
+        except Exception as e:
+            return messagebox.showerror(APP_NAME, f"Could not read spreadsheet:\n{e}", parent=self)
+        if not rows:
+            return
+        self.header, self.rows = _header_names(rows[0]), rows[1:]
+        for m in (self.tm, self.lm):
+            m.configure(values=self.header)
+        data = [[str(v or "") for v in r] for r in self.rows[:50]]
+        g = guess_mapping(self.header, data)
+        self.text_col.set(g.get("Report text", self.header[0]))
+        low = [h.lower() for h in self.header]
+        self.lab_col.set(next((h for h, l in zip(self.header, low) if any(k in l for k in
+                               ("label", "truth", "reference", "outcome", "diagnosis", "positive"))),
+                              self.header[-1]))
+        self.info.configure(text=f"{Path(p).name}: {len(self.rows):,} rows")
+
+    def _run(self):
+        if not self.rows or self.text_col.get() not in self.header or self.lab_col.get() not in self.header:
+            return
+        from .suggest import suggest_terms
+        ti, li = self.header.index(self.text_col.get()), self.header.index(self.lab_col.get())
+        pos, neg = [], []
+        for r in self.rows:
+            t = r[ti] if ti < len(r) else None
+            lab = parse_label(r[li]) if li < len(r) and r[li] is not None else None
+            if t and lab is not None:
+                (pos if lab else neg).append(str(t))
+        if len(pos) < 3 or len(neg) < 3:
+            self.info.configure(text=f"Need at least 3 positive and 3 negative labelled reports "
+                                     f"(found {len(pos)} and {len(neg)}).")
+            return
+        good, against = suggest_terms(pos, neg, self.existing, min_docs=max(2, len(pos) // 50))
+        for w in self.box.winfo_children():
+            w.destroy()
+        self.checks = []
+        self.info.configure(text=f"{len(pos)} positive and {len(neg)} negative reports.  "
+                                 "% = share of positive / negative reports containing the term.")
+        for title, items, kind in (("More common in POSITIVE reports", good, "for"),
+                                   ("More common in NEGATIVE reports (possible points against)", against, "against")):
+            ctk.CTkLabel(self.box, text=title, font=F(13, "bold"), text_color=TEXT).pack(anchor="w", padx=8,
+                                                                                       pady=(10, 2))
+            if not items:
+                ctk.CTkLabel(self.box, text="None found.", font=F(12), text_color=MUTED).pack(anchor="w", padx=8)
+            for d in items:
+                v = tk.BooleanVar()
+                ctk.CTkCheckBox(self.box, text=f"{d['term']}    ({d['pos_pct']}% vs {d['neg_pct']}%)", variable=v,
+                                font=F(12), text_color=TEXT, fg_color=ACCENT, checkbox_width=16,
+                                checkbox_height=16).pack(anchor="w", padx=12, pady=1)
+                self.checks.append((v, d["term"], kind))
+
+    def _add(self):
+        terms = [t for v, t, _k in self.checks if v.get()]
+        if not terms:
+            return
+        self.on_add(self.target.get(), terms)
+        for v, _t, _k in self.checks:
+            v.set(False)
+        self.info.configure(text=f"Added {len(terms)} term(s) to {self.target.get()}.")
+
+
 class ProfileEditor(ctk.CTkToplevel):
     def __init__(self, master, profile: Profile, path: Path | None, on_save):
         super().__init__(master, fg_color=BG)
@@ -896,6 +1119,11 @@ class ProfileEditor(ctk.CTkToplevel):
         if profile.fuzzy:
             self.fuzzy.select()
         self.fuzzy.grid(row=3, column=0, columnspan=6, sticky="w", pady=(10, 0))
+        self.sections = ctk.CTkSwitch(g, text="Radiology report sections (history counts less, impression more)",
+                                      font=F(12), text_color=TEXT, progress_color=ACCENT)
+        if profile.sections:
+            self.sections.select()
+        self.sections.grid(row=3, column=3, columnspan=4, sticky="w", pady=(10, 0))
         g.grid_columnconfigure(6, weight=1)
 
         bot = ctk.CTkFrame(self, fg_color="transparent")
@@ -908,12 +1136,14 @@ class ProfileEditor(ctk.CTkToplevel):
         ctk.CTkLabel(meas, text="Measurements  (optional)", font=F(13, "bold"), text_color=TEXT).pack(
             anchor="w", padx=18, pady=(12, 0))
         ctk.CTkLabel(meas, text="Numbers copied into the results, one per line:  Name | words near the number "
-                               "| unit (mm, cm, ml, % … or blank for “grade 2”) | max, min or first",
+                               "| unit (mm, cm, ml, % … or blank for counts / “grade 2”) | max, min or first "
+                               "| smallest real change (optional, for follow-up)",
                      font=F(11), text_color=MUTED).pack(anchor="w", padx=18)
         self.meas = ThemedText(meas, mono=True, soft=True, height=3)
         self.meas.pack(fill="x", padx=18, pady=(6, 14))
         self.meas_adv = {m.name: m.pattern for m in profile.measurements if m.pattern}
         self.meas.insert("1.0", "\n".join(f"{m.name} | {', '.join(m.near)} | {m.unit} | {m.pick}"
+                                          + (f" | {m.min_change:g}" if m.min_change else "")
                                           for m in profile.measurements))
 
         req = card(self)
@@ -936,6 +1166,8 @@ class ProfileEditor(ctk.CTkToplevel):
         bf.pack(fill="x", side="bottom", padx=14, pady=12)
         ghost_button(bf, "+  Add concept", self._add).pack(side="left", fill="x", expand=True)
         ghost_button(bf, "Remove", self._remove, width=80).pack(side="left", padx=(6, 0))
+        ghost_button(left, "✦  Suggest terms from examples…", self._suggest).pack(fill="x", side="bottom",
+                                                                                  padx=14, pady=(0, 0))
         self.lb = ThemedListbox(left, exportselection=False)
         self.lb.pack(fill="both", expand=True, padx=14)
         self.lb.bind("<<ListboxSelect>>", self._select)
@@ -1003,6 +1235,28 @@ class ProfileEditor(ctk.CTkToplevel):
         self.lb.selection_set(len(self.concepts) - 1)
         self._select()
 
+    def _suggest(self):
+        self._store()
+        existing = [t for c in self.concepts for t in c["terms"]]
+        SuggestTermsDialog(self, existing, [c["name"] for c in self.concepts], self._add_suggested)
+
+    def _add_suggested(self, target, terms):
+        self._store()
+        names = [c["name"] for c in self.concepts]
+        if target in names:
+            c = self.concepts[names.index(target)]
+        else:
+            against = "against" in target
+            c = {"name": ("Points against" if against else "Suggested") + f" {len(self.concepts) + 1}",
+                 "weight": -2 if against else 1, "terms": []}
+            self.concepts.append(c)
+        c["terms"] += [t for t in terms if t not in c["terms"]]
+        self.current = None
+        self._refresh_list()
+        i = self.concepts.index(c)
+        self.lb.selection_set(i)
+        self._select()
+
     def _remove(self):
         sel = self.lb.curselection()
         if not sel:
@@ -1033,12 +1287,18 @@ class ProfileEditor(ctk.CTkToplevel):
             parts = [x.strip() for x in line.split("|")]
             if not parts[0]:
                 continue
-            parts += [""] * (4 - len(parts))
+            parts += [""] * (5 - len(parts))
             if parts[3] not in ("", "max", "min", "first"):
                 return messagebox.showwarning(APP_NAME, f"Measurement “{parts[0]}”: the last part must be max, "
                                                         "min or first.", parent=self)
             d = {"name": parts[0], "near": [w.strip() for w in parts[1].split(",") if w.strip()],
                  "unit": parts[2], "pick": parts[3] or "max"}
+            if parts[4]:
+                try:
+                    d["min_change"] = float(parts[4].replace(",", "."))
+                except ValueError:
+                    return messagebox.showwarning(APP_NAME, f"Measurement “{parts[0]}”: the smallest change must "
+                                                            "be a number, e.g. 1", parent=self)
             if parts[0] in self.meas_adv:
                 d["pattern"] = self.meas_adv[parts[0]]
             if not d["near"] and not d.get("pattern"):
@@ -1051,6 +1311,7 @@ class ProfileEditor(ctk.CTkToplevel):
                 "likely_threshold": float(self.likely.get()), "possible_threshold": float(self.possible.get()),
                 "impression_bonus": float(self.bonus.get()), "concepts": self.concepts, "required_groups": groups,
                 "fuzzy": bool(self.fuzzy.get()), "measurements": measurements,
+                "sections": bool(self.sections.get()),
             })
         except Exception as e:
             return messagebox.showerror(APP_NAME, f"Profile is not valid:\n{e}", parent=self)
@@ -1274,7 +1535,13 @@ class AccioApp(ctk.CTk):
         ctk.CTkCheckBox(c3, text="Include highlighted report text", variable=self.include_text, font=F(13),
                         text_color=TEXT, fg_color=ACCENT, hover_color=ACCENT_H, border_color=LINE2,
                         checkbox_width=16, checkbox_height=16, corner_radius=4, border_width=1
-                        ).pack(anchor="w", padx=18, pady=12)
+                        ).pack(anchor="w", padx=18, pady=(12, 4))
+        orow = ctk.CTkFrame(c3, fg_color="transparent")
+        orow.pack(fill="x", padx=18, pady=(0, 10))
+        self.opt_label = ctk.CTkLabel(orow, text="", font=F(11), text_color=MUTED, anchor="w", justify="left",
+                                      wraplength=230)
+        self.opt_label.pack(side="left", fill="x", expand=True)
+        ghost_button(orow, "Options…", self.open_run_options, width=84).pack(side="right")
         self.run_btn = accent_button(c3, "Run analysis", self.run_batch, height=38)
         self.run_btn.pack(fill="x", padx=18)
         self.progress = ctk.CTkProgressBar(c3, height=6, corner_radius=4, progress_color=ACCENT, fg_color=BORDER)
@@ -1610,6 +1877,7 @@ class AccioApp(ctk.CTk):
             return None
 
     def _profile_changed(self):
+        self._show_run_options()
         prof = self.current_profile()
         if prof:
             self.profile_desc.configure(text=f"{prof.description[:170]}\n\n{len(prof.concepts)} concepts  ·  "
@@ -1699,6 +1967,14 @@ class AccioApp(ctk.CTk):
             self._set_output(str(base / f"Accio results {datetime.now():%Y-%m-%d %H%M}.xlsx"))
         self._update_source_label()
 
+    def open_run_options(self):
+        RunOptionsDialog(self, list(getattr(self, "profile_paths", {})), self.profile_var.get(),
+                         lambda o: self._show_run_options())
+
+    def _show_run_options(self):
+        if hasattr(self, "opt_label"):
+            self.opt_label.configure(text=describe_run_options(run_options(), self.profile_var.get()))
+
     def open_mapper(self):
         p = self.in_path.get()
         if not p or not Path(p).is_file():
@@ -1739,10 +2015,20 @@ class AccioApp(ctk.CTk):
         self.open_btn.configure(state="disabled")
         self.progress.set(0)
         self.status.configure(text="Reading reports…")
-        args = (prof, self._is_table(), src, out, dict(self.mapping), self.sheet, self.include_text.get())
+        opts = run_options()
+        extra = []
+        for n in opts.get("also", []):
+            if n != prof.name and n in self.profile_paths:
+                try:
+                    extra.append(Profile.load(self.profile_paths[n]))
+                except Exception:
+                    pass
+        args = (prof, self._is_table(), src, out, dict(self.mapping), self.sheet, self.include_text.get(),
+                opts, extra)
         threading.Thread(target=self._worker, args=args, daemon=True).start()
 
-    def _worker(self, prof, is_table, src, out, mapping, sheet, inc):
+    def _worker(self, prof, is_table, src, out, mapping, sheet, inc, opts=None, extra=()):
+        opts = opts or dict(RUN_DEFAULTS)
         try:
             t0 = datetime.now()
             if is_table:
@@ -1753,15 +2039,26 @@ class AccioApp(ctk.CTk):
                                           carry=mapping.get("Keep", ()), header_row=mapping.get("Header row", 1),
                                           filters=mapping.get("Filters"), skipped=skipped))
             else:
+                skipped = {}
                 reports = list(read_folder(src))
             if not reports:
                 raise ValueError("No reports were found in the selected input.")
+            flow = {"rows": len(reports) + skipped.get("empty", 0) + skipped.get("filtered", 0),
+                    "empty": skipped.get("empty", 0), "filtered": skipped.get("filtered", 0)}
+            mode = {"Remove": "remove", "Mark": "mark"}.get(opts["dups"], "keep")
+            reports, removed, dup_counts = apply_duplicates(reports, mode)
 
             def prog(i, n):
                 if i % 25 == 0 or i == n:
                     self._ui(self._progress, i, n)
 
             results = analyze_many(reports, prof, prog)
+            for k, xp in enumerate(extra, 1):
+                self._ui(lambda k=k, xp=xp: self.status.configure(
+                    text=f"Running extra profile {k} of {len(extra)}: {xp.name}…"))
+                for r, rep in zip(results, reports):
+                    x = analyze(rep[2], xp)
+                    r.others[xp.name] = {"class": x.classification, "score": x.score}
             self._ui(lambda: self.status.configure(text="Writing Excel file…"))
             run_info = {"Input": src, "Input type": "spreadsheet" if is_table else "folder of files",
                         "Input SHA-256": sha256_file(src), "Sheet": sheet or "",
@@ -1777,7 +2074,10 @@ class AccioApp(ctk.CTk):
                     "Empty reports skipped": skipped.get("empty", 0),
                     "Reports excluded by filters": skipped.get("filtered", 0)})
             try:
-                export(results, prof, out, include_text=inc, run_info=run_info)
+                run_info["Duplicate reports"] = (f"{opts['dups']}: " + (", ".join(
+                    f"{v} {k.lower()}" for k, v in dup_counts.items()) or "none found")) if mode != "keep" else "kept all"
+                export(results, prof, out, include_text=inc, run_info=run_info, removed=removed, flow=flow,
+                       deid=opts["deid"], stable_pct=opts["stable_pct"], followup=opts["followup"])
                 self.run_info, self.inc_text = run_info, inc
             except PermissionError:
                 raise PermissionError(f"Cannot write {out}.\nIs the file open in Excel? Close it and try again.")

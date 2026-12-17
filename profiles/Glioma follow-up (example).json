@@ -1,0 +1,21 @@
+{
+  "name": "Glioma follow-up (example)",
+  "description": "Starting point, not validated: glioma / tumour progression on follow-up MRI. Copies the largest tumour dimension (mm) and enhancing component size for the Follow-up sheet (growth over time). Review terms and weights before research use.",
+  "likely_threshold": 5,
+  "possible_threshold": 2,
+  "impression_bonus": 1.5,
+  "fuzzy": true,
+  "concepts": [
+    {"name": "Glioma / tumour", "weight": 2, "terms": ["glioma*", "glioblastoma*", "GBM", "astrocytoma*", "oligodendroglioma*", "tumour", "tumor", "neoplasm", "residual tumour", "residual tumor"]},
+    {"name": "Progression", "weight": 4, "terms": ["progression", "progressive disease", "tumour growth", "tumor growth", "increase in size", "increased in size", "enlarg*", "new enhancing", "new enhancement", "RANO progressive"]},
+    {"name": "New lesion", "weight": 2, "terms": ["new lesion*", "new focus", "new nodular enhancement", "satellite lesion*"]},
+    {"name": "Mass effect", "weight": 1, "terms": ["mass effect", "midline shift", "subfalcine herniation"]},
+    {"name": "Stable / response", "weight": -3, "terms": ["stable disease", "no evidence of progression", "no progression", "partial response", "complete response", "decreased in size", "reduction in size"]},
+    {"name": "Treatment effect", "weight": -2, "terms": ["pseudoprogression", "radiation necrosis", "treatment-related change*", "post-treatment change*", "post-radiation change*"]}
+  ],
+  "required_groups": [["Glioma / tumour", "Progression"], ["New lesion"]],
+  "measurements": [
+    {"name": "Tumour size (mm)", "near": ["tumour", "tumor", "lesion", "mass", "glioma*"], "unit": "mm", "pick": "max", "min_change": 2},
+    {"name": "Enhancing component (mm)", "near": ["enhancing component", "enhancement", "enhancing"], "unit": "mm", "pick": "max", "min_change": 2}
+  ]
+}

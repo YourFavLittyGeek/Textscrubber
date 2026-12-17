@@ -58,11 +58,17 @@ def date_key(v: str) -> str:
 
 def patient_rollup(results):
     """One row per patient (MRN): highest class across all their reports."""
-    by = defaultdict(list)
+    by, shown = defaultdict(list), {}
     for r in results:
-        by[r.meta.get("MRN") or r.report_id].append(r)
+        if r.meta.get("Duplicate"):          # marked duplicate reports are not counted twice
+            continue
+        raw = r.meta.get("MRN") or r.report_id
+        k = norm_id(raw)                       # "001234", "1234" and " 1234 " are one patient
+        shown.setdefault(k, raw)
+        by[k].append(r)
     rows = []
-    for mrn, rs in by.items():
+    for k, rs in by.items():
+        mrn = shown[k]
         best = max(rs, key=lambda r: (RANK[r.classification], r.score))
         dated = sorted(rs, key=lambda r: date_key(r.meta.get("Report date", "")))
         first_pos = next((r for r in dated if r.classification == "Likely"), None)

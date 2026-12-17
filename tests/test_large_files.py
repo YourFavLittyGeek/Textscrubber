@@ -34,7 +34,7 @@ def test_export_is_write_only_and_project_roundtrip(tmp_path):
     out = tmp_path / "out.xlsx"
     export.export(res, prof, out, include_text=True)
     wb = load_workbook(out)
-    assert wb.sheetnames[:3] == ["Summary", "Patients", "Results"]
+    assert wb.sheetnames[:3] == ["Summary", "Study summary", "Patients"] and "Results" in wb.sheetnames
     assert wb["Results"].max_row == 51
     pj = tmp_path / "s.accio"
     project.save_project(pj, res, prof, {"note": "x"})

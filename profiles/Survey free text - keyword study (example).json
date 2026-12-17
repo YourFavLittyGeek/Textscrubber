@@ -1,0 +1,19 @@
+{
+  "name": "Survey free text - keyword study (example)",
+  "description": "Example for non-medical text (survey answers, incident reports, feedback): finds complaints about waiting times. Report sections are off, so every sentence counts the same; negation still works ('no delay'). Duplicate it for your own themes.",
+  "likely_threshold": 3,
+  "possible_threshold": 1,
+  "impression_bonus": 1,
+  "fuzzy": true,
+  "sections": false,
+  "concepts": [
+    {"name": "Waiting", "weight": 3, "terms": ["wait*", "delay*", "queue*", "took too long", "slow"]},
+    {"name": "Negative feeling", "weight": 1, "terms": ["frustrat*", "annoy*", "unacceptable", "disappoint*", "angry", "upset"]},
+    {"name": "Positive", "weight": -2, "terms": ["quick*", "on time", "no delay", "efficient", "prompt*"]}
+  ],
+  "required_groups": [],
+  "measurements": [
+    {"name": "Hours waited", "near": ["wait*", "waited", "delay*"], "unit": "hours", "pick": "max"},
+    {"name": "Minutes waited", "near": ["wait*", "waited", "delay*"], "unit": "minutes", "pick": "max"}
+  ]
+}

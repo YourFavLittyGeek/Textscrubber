@@ -1,0 +1,19 @@
+{
+  "name": "Pulmonary embolism on CTPA (example)",
+  "description": "Starting point, not validated: acute pulmonary embolism on CT pulmonary angiography reports, with right-heart strain. Review terms and weights before research use.",
+  "likely_threshold": 5,
+  "possible_threshold": 2,
+  "impression_bonus": 1.5,
+  "fuzzy": true,
+  "concepts": [
+    {"name": "Pulmonary embolism", "weight": 5, "terms": ["pulmonary embol*", "PE", "pulmonary thromboembol*", "filling defect*", "saddle embolus", "emboli"]},
+    {"name": "Location", "weight": 1, "terms": ["main pulmonary artery", "lobar", "segmental", "subsegmental", "interlobar"]},
+    {"name": "Right heart strain", "weight": 1, "terms": ["right heart strain", "RV strain", "RV/LV ratio", "right ventricular dilatation", "septal bowing", "reflux of contrast"]},
+    {"name": "Infarct", "weight": 1, "terms": ["pulmonary infarct*", "wedge-shaped consolidation", "Hampton hump"]},
+    {"name": "Chronic / artefact", "weight": -3, "terms": ["chronic thromboembol*", "chronic PE", "mixing artefact", "mixing artifact", "suboptimal opacification", "non-diagnostic", "nondiagnostic"]}
+  ],
+  "required_groups": [["Pulmonary embolism"]],
+  "measurements": [
+    {"name": "RV/LV ratio", "near": ["RV/LV", "RV:LV", "RV to LV"], "unit": "", "pick": "max"}
+  ]
+}

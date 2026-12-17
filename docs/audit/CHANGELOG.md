@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0 — follow-up over time, duplicates, several profiles (2026-12-17)
+* New `followup.py`: duplicate detection within each patient (exact text, same accession = earlier version, same-day containment) with Remove / Mark / Keep; follow-up per patient in date order: measurement trend (Increased / Decreased / Stable / Fluctuating; stable margin % or per-measurement minimum change), finding status (New / Resolved / Persistent), timeline, class path.
+* Patients are grouped by normalised MRN (spaces and leading zeros ignored); marked duplicates are not counted twice.
+* Measurements: counts before the word ("5 microbleeds", "two aneurysms"), earlier values ("previously 25 mm") ignored, optional `min_change`.
+* New sheets: Study summary (flow, characteristics by class, methods text), Follow-up, Follow-up findings, Timeline, Duplicates removed, Profiles compared.
+* Several profiles per run; de-identified export (`deid.py`); term suggestions from labelled examples (`suggest.py`); profile `sections` switch for non-radiology text; 4 new example profiles.
+* Run options dialog; command line gains --duplicates, --no-followup, --stable-pct, --deid, --also-profile.
+* 10 new tests (72 total).
+
 ## 1.5.0 — column mapping and measurements (2026-12-15)
 * Mapping screen rebuilt: one card per column (header, letter, fill %, kind, examples, role dropdown, "Also search" and "Keep in export" checkboxes) above a 50-row sheet preview with clickable headers; double-click a cell for its full text. Read on a background thread (the window no longer freezes).
 * Header row detection and choice (or none); Exam / study name role; date-range and exam-name filters (counts of excluded rows in Run info); pre-run warnings; column search; mapping remembered per sheet layout (last 30).

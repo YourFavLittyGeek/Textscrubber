@@ -1,0 +1,23 @@
+{
+  "name": "Pathology - malignancy (example)",
+  "description": "Starting point, not validated: malignancy in histopathology reports, with tumour size and grade. Turn on 'Radiology report sections' only if your reports use CLINICAL HISTORY / CONCLUSION headings. Review before research use.",
+  "likely_threshold": 5,
+  "possible_threshold": 2,
+  "impression_bonus": 1.5,
+  "fuzzy": true,
+  "sections": false,
+  "concepts": [
+    {"name": "Malignancy", "weight": 5, "terms": ["carcinoma*", "adenocarcinoma*", "malignan*", "sarcoma*", "lymphoma*", "melanoma*", "metasta*"]},
+    {"name": "Invasion", "weight": 2, "terms": ["invasive", "invasion", "lymphovascular invasion", "perineural invasion", "LVI"]},
+    {"name": "Nodal disease", "weight": 1, "terms": ["nodal metasta*", "positive lymph node*", "pN1", "pN2", "pN3"]},
+    {"name": "Margin involved", "weight": 1, "terms": ["margin involved", "involved margin*", "positive margin*", "R1"]},
+    {"name": "Precursor only", "weight": -2, "terms": ["in situ", "dysplasia", "atypia", "DCIS", "CIN"]},
+    {"name": "Benign", "weight": -3, "terms": ["benign", "no evidence of malignancy", "reactive", "inflammatory changes only"]}
+  ],
+  "required_groups": [["Malignancy"]],
+  "measurements": [
+    {"name": "Tumour size (mm)", "near": ["tumour", "tumor", "carcinoma*", "lesion"], "unit": "mm", "pick": "max"},
+    {"name": "Grade", "near": ["grade"], "unit": "", "pick": "max"},
+    {"name": "Positive nodes", "near": ["positive nodes", "positive lymph nodes", "involved nodes"], "unit": "", "pick": "max"}
+  ]
+}

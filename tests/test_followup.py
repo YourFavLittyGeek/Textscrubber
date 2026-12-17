@@ -1,0 +1,130 @@
+"""Duplicates, follow-up over time, de-identification, term suggestions, several profiles (v1.6)."""
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+from accio import engine, export, followup
+from accio.deid import deidentify, deidentify_result
+from accio.suggest import suggest_terms
+
+ROOT = Path(__file__).resolve().parent.parent
+ANEURYSM = engine.Profile.load(ROOT / "profiles" / "Intracranial aneurysm (example).json")
+
+
+def rep(mrn, date, text, row, acc=""):
+    meta = {"MRN": mrn, "Report date": date}
+    if acc:
+        meta["Accession"] = acc
+    return (mrn, f"f.xlsx row {row}", text, meta)
+
+
+def test_duplicates_found_and_removed():
+    reps = [rep("001234", "2021-01-01", "A 5 mm aneurysm.", 2, "A1"),
+            rep("1234", "2021-01-01", "a 5mm  ANEURYSM", 3, "A9"),           # same patient, same text -> exact
+            rep("1234", "2022-01-01", "A 6 mm aneurysm.", 4, "A2"),          # follow-up, NOT a duplicate
+            rep("1234", "2022-01-01", "A 6 mm aneurysm. Addendum: neck 3 mm.", 5, "A2"),  # same accession
+            rep("777", "2022-01-01", "Normal.", 6),
+            rep("777", "2022-01-01", "Normal. No aneurysm.", 7)]             # contained, same date
+    out, removed, counts = followup.apply_duplicates(reps, "remove")
+    assert [r[1][-5:] for r in out] == ["row 2", "row 5", "row 7"]
+    assert counts == {"Exact duplicate": 1, "Earlier version (same accession)": 1,
+                      "Earlier version (same date, text contained)": 1}
+    marked, _r, _c = followup.apply_duplicates(reps, "mark")
+    assert len(marked) == 6 and marked[1][3]["Duplicate"] == "Exact duplicate of row 2"
+    assert followup.apply_duplicates(reps, "keep")[0] == reps
+
+
+def test_trend_rules():
+    assert followup.trend([5, 5.2, 5.3], 0.5) == "Stable"
+    assert followup.trend([5, 6, 8], 0.5) == "Increased"
+    assert followup.trend([8, 6], 0.5) == "Decreased"
+    assert followup.trend([5, 8, 5], 0.5) == "Fluctuating"
+    assert followup.trend([7], 0.5) == "Single measurement"
+
+
+def _series():
+    texts = [("0042", "2020-01-10", "IMPRESSION: 4 mm aneurysm at the MCA bifurcation."),
+             ("42", "15/01/2022", "IMPRESSION: The aneurysm has increased, now 7 mm."),
+             ("0042", "2021-01-10", "IMPRESSION: 5 mm aneurysm, slightly larger."),
+             ("9", "2020-01-01", "6 mm aneurysm."), ("9", "2023-01-01", "Aneurysm 6.2 mm, stable."),
+             ("5", "2020-01-01", "Fusiform aneurysm."), ("5", "2021-01-01", "No aneurysm. Normal.")]
+    return [engine.analyze(t, ANEURYSM, m, f"s{i}", {"MRN": m, "Report date": d})
+            for i, (m, d, t) in enumerate(texts)]
+
+
+def test_measurement_followup_generic():
+    rows = {(d["MRN"], d["Measurement"]): d for d in followup.measurement_followup(_series(), ANEURYSM)}
+    a = rows[("0042", "Largest aneurysm size (mm)")]
+    assert (a["First value"], a["Last value"], a["Change"], a["Trend"]) == (4, 7, 3, "Increased")
+    assert a["Reports measured"] == 3 and a["Months between"] == 24.2 and a["Change per year"] == 1.49
+    assert a["Values in date order"].startswith("4 (2020-01-10) → 5 (2021-01-10) → 7 (15/01/2022)")
+    assert rows[("9", "Largest aneurysm size (mm)")]["Trend"] == "Stable"
+
+
+def test_finding_followup_and_paths():
+    rows = {d["MRN"]: d for d in followup.finding_followup(_series(), ANEURYSM) if d["Concept"] == "Aneurysm"}
+    assert rows["5"]["Status"] == "Resolved" and rows["0042"]["Status"] == "Persistent"
+    assert "increased ×1" in rows["0042"]["Change words used"]
+    assert followup.class_paths(_series())["5"] == "Likely → Unlikely"
+
+
+def test_export_has_followup_and_study_summary(tmp_path):
+    res = _series()
+    res[0].others = {"Other": {"class": "Possible", "score": 2}}
+    out = tmp_path / "f.xlsx"
+    export.export(res, ANEURYSM, out, removed=[("f row 9", {"MRN": "1"}, "Exact duplicate", "f row 2")],
+                  flow={"rows": 10, "empty": 2}, deid=True)
+    wb = load_workbook(out)
+    for name in ("Study summary", "Follow-up", "Follow-up findings", "Timeline", "Duplicates removed",
+                 "Profiles compared"):
+        assert name in wb.sheetnames, name
+    fu = wb["Follow-up"]
+    head = [c.value for c in fu[1]]
+    assert "Trend" in head and fu.cell(2, head.index("Trend") + 1).value == "Increased"
+    pats = {r[0].value: r for r in wb["Patients"].iter_rows(min_row=2)}
+    assert len(pats) == 3                                  # "0042" and "42" are one patient
+    flow = [r[0].value for r in wb["Study summary"].iter_rows() if r and r[0].value]
+    assert "  − duplicate reports removed" in flow and "Patients with 2 or more reports" in flow
+    rh = [c.value for c in wb["Results"][1]]
+    assert "Other: class" in rh
+
+
+def test_deidentify_keeps_highlights_aligned():
+    t = "Patient name: John Smith. Seen 12/03/2021 by Dr. Jane O'Neil, 020 7946 0958. A 6 mm aneurysm."
+    clean, _ = deidentify(t)
+    assert "900123" not in deidentify("Dr Patel 07700 900123.")[0]
+    assert "John" not in clean and "O'Neil" not in clean and "12/03/2021" not in clean and "7946" not in clean
+    assert "6 mm aneurysm" in clean
+    d = deidentify_result(engine.analyze(t, ANEURYSM))
+    assert all(d.text[h.start:h.end].lower() == h.term.lower() for h in d.hits) and d.hits
+
+
+def test_counts_and_sections_off():
+    p = engine.Profile.from_dict({"name": "n", "sections": False,
+                                  "concepts": [{"name": "MB", "weight": 1, "terms": ["microbleed*"]}],
+                                  "measurements": [{"name": "MB count", "near": ["microbleed*"]}]})
+    assert engine.analyze("There are two new microbleeds.", p).measures == {"MB count": 2}
+    assert engine.analyze("A 6 mm microbleed.", p).measures == {}
+    assert engine.analyze("Patient aged 64 with microbleeds.", p).measures == {}
+    r = engine.analyze("CLINICAL HISTORY: microbleeds?", p)
+    assert r.hits[0].section == "findings" and engine.Profile.from_dict(p.to_dict()).sections is False
+
+
+def test_suggest_terms():
+    pos = ["Lobar microbleeds with vasogenic oedema.", "Vasogenic oedema and sulcal effusion.",
+           "Leptomeningeal enhancement, vasogenic oedema."] * 2
+    neg = ["Normal MRI brain.", "Chronic infarct.", "Normal study."] * 2
+    good, against = suggest_terms(pos, neg, existing=["microbleed*"], min_docs=2)
+    assert good[0]["term"] == "vasogenic oedema" and not any("microbleed" in d["term"] for d in good)
+    assert any(d["term"] == "normal" for d in against)
+
+
+def test_previous_values_are_not_current():
+    g = engine.Profile.load(ROOT / "profiles" / "Glioma follow-up (example).json")
+    assert engine.analyze("Tumour decreased from 25 mm to 20 mm.", g).measures["Tumour size (mm)"] == 20
+    assert engine.analyze("Tumour now 20 mm (previously 25 mm).", g).measures["Tumour size (mm)"] == 20
+
+
+def test_all_bundled_profiles_load():
+    names = [engine.Profile.load(p).name for p in sorted((ROOT / "profiles").glob("*.json"))]
+    assert len(names) >= 6 and len(set(names)) == len(names)

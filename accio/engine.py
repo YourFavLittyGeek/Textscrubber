@@ -166,6 +166,12 @@ UNIT_ALIASES = {"mm": {"mm": 1, "millimetre": 1, "millimeter": 1, "cm": 10, "cen
                 "%": {"%": 1, "percent": 1, "per cent": 1}}
 _NUM = r"(\d+(?:[.,]\d+)?)"
 NEAR_CHARS = 40
+PRIOR_RE = re.compile(r"\b(?:previously|previous|prior|formerly|before|from|compared (?:with|to)|was)\b[\s:,(]*"
+                      r"(?:measuring|measured|of|at|approximately|approx\.?|about|~)?\s*$", re.IGNORECASE)
+NUMBER_WORDS = {"no": 0, "none": 0, "zero": 0, "a single": 1, "single": 1, "one": 1, "two": 2, "three": 3,
+                "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+                "twelve": 12, "a solitary": 1, "solitary": 1}   # vague words ("multiple") give no number
+_COUNT_WORD = "|".join(sorted((re.escape(k) for k in NUMBER_WORDS), key=len, reverse=True))
 
 
 @dataclass
@@ -175,6 +181,7 @@ class Measurement:
     unit: str = ""                                  # mm, cm, ml, % or any literal unit; "" = number after the word
     pick: str = "max"                               # max / min / first
     pattern: str = ""                               # advanced: own regex, group 1 = the number
+    min_change: float = 0                           # follow-up: smaller changes count as stable
     near_re: re.Pattern | None = field(default=None, repr=False)
     value_re: re.Pattern | None = field(default=None, repr=False)
     factors: dict = field(default_factory=dict, repr=False)
@@ -198,6 +205,8 @@ class Measurement:
 
     def to_dict(self):
         d = {"name": self.name, "near": self.near, "unit": self.unit, "pick": self.pick}
+        if self.min_change:
+            d["min_change"] = self.min_change
         if self.pattern:
             d["pattern"] = self.pattern
         return d
@@ -213,7 +222,9 @@ class Measurement:
                 if not nears:
                     continue
             if self.value_re is not None:
-                found = list(self.value_re.finditer(sent))
+                # a value given as the earlier one ("previously 25 mm", "from 25 mm to 20 mm") is history
+                found = [m for m in self.value_re.finditer(sent)
+                         if not PRIOR_RE.search(sent[max(0, m.start() - 22):m.start()])]
                 if self.near_re:
                     # each word takes its nearest number, within 40 characters ("1.2 cm aneurysm with a 4 mm neck")
                     def gap(m, nm):
@@ -230,11 +241,21 @@ class Measurement:
                         f = self.factors.get(m.group(4).lower(), 1)
                     vals.extend(float(x.replace(",", ".")) * f for x in nums)
             else:
+                # no unit: a number right after the word ("Fazekas grade 2", "BI-RADS 4") or a count right
+                # before it ("5 microbleeds", "two aneurysms"); "no microbleeds" is negated, so not counted
                 for nm in nears:
-                    m = re.match(r"[\s:=\-]*(?:grade|score|category|class|of|is|was)?[\s:=\-]*" + _NUM,
+                    m = re.match(r"[\s:=\-]*(?:grade|score|category|class|of|is|was|count|number|n)?[\s:=\-]*"
+                                 + _NUM + r"(?![\d.]*\s*(?:mm|cm|ml|%|x\b))",
                                  sent[nm.end():nm.end() + 30], re.IGNORECASE)
                     if m:
                         vals.append(float(m.group(1).replace(",", ".")))
+                        continue
+                    b = re.search(r"(?:^|[^\w.])(" + r"\d+|" + _COUNT_WORD + r")(?!\s*(?:mm|cm|ml|cc|%|x\b|×|\.\d))\s+(?:(?!(?:with|of|and|or|in|at|on|since|from|for|to|years?|yrs?|aged|old|months?|days?|"
+                                  r"weeks?|patient|than|by)\b)[a-z\-]+\s+){0,3}$",
+                                  sent[max(0, nm.start() - 40):nm.start()], re.IGNORECASE)
+                    if b:
+                        w = b.group(1).lower()
+                        vals.append(float(w) if w.isdigit() else float(NUMBER_WORDS[w]))
         if not vals:
             return None
         v = {"min": min(vals), "first": vals[0]}.get(self.pick, max(vals))
@@ -249,6 +270,7 @@ class Profile:
     possible_threshold: float = 2
     impression_bonus: float = 1.5
     fuzzy: bool = True
+    sections: bool = True      # False for non-report text (surveys, notes): no history/impression weighting
     concepts: list[Concept] = field(default_factory=list)
     # list of groups; requirement is met when ALL concepts of ANY group are present
     required_groups: list[list[str]] = field(default_factory=list)
@@ -271,11 +293,13 @@ class Profile:
             possible_threshold=float(d.get("possible_threshold", 2)),
             impression_bonus=float(d.get("impression_bonus", 1.5)),
             fuzzy=bool(d.get("fuzzy", True)),
+            sections=bool(d.get("sections", True)),
             concepts=[Concept(c["name"], float(c.get("weight", 1)), list(c.get("terms", [])))
                       for c in d.get("concepts", [])],
             required_groups=[list(g) for g in d.get("required_groups", [])],
             measurements=[Measurement(m["name"], list(m.get("near", [])), str(m.get("unit", "")),
-                                      str(m.get("pick", "max")), str(m.get("pattern", "")))
+                                      str(m.get("pick", "max")), str(m.get("pattern", "")),
+                                      float(m.get("min_change", 0) or 0))
                           for m in d.get("measurements", [])],
         )
         for c in p.concepts:
@@ -321,6 +345,7 @@ class Profile:
             "name": self.name, "description": self.description,
             "likely_threshold": self.likely_threshold, "possible_threshold": self.possible_threshold,
             "impression_bonus": self.impression_bonus, "fuzzy": self.fuzzy,
+            **({} if self.sections else {"sections": False}),
             "concepts": [{"name": c.name, "weight": c.weight, "terms": c.terms} for c in self.concepts],
             "required_groups": self.required_groups,
             **({"measurements": [m.to_dict() for m in self.measurements]} if self.measurements else {}),
@@ -375,6 +400,7 @@ class Result:
     hits: list[Hit]
     meta: dict = field(default_factory=dict)   # MRN, Accession, Report date ...
     measures: dict = field(default_factory=dict)   # measurement name -> number
+    others: dict = field(default_factory=dict)     # other profiles run at the same time: name -> summary
 
 
 # --------------------------------------------------------------------------- #
@@ -478,6 +504,8 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
     sec_starts = [s for s, _e, _k in sections]
 
     def section_of(pos):
+        if not profile.sections:
+            return "findings"
         return sections[max(0, bisect_right(sec_starts, pos) - 1)][2] if sections else "findings"
 
     def orig(pos):

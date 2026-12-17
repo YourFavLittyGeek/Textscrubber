@@ -29,6 +29,23 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
 
+## What's new in v1.6
+- **Follow-up over time (any profile).** Each patient's reports are put in date order (the same MRN on different dates). The **Follow-up** sheet gives every measurement's first → last value, change, % change, months between, change per year and a trend: **Increased / Decreased / Stable / Fluctuating**. Examples: did the aneurysm grow, did the glioma get bigger, did the number of microbleeds change. **Follow-up findings** shows each finding as **New / Resolved / Persistent**, with the change words the radiologist used ("increased ×2"); **Timeline** lists every visit with the change since the previous one; **Patients** shows the class path (e.g. *Possible → Likely*).
+  - "Stable" means the change is within 10 % of the first value (change it in **Options…**), or within a measurement's own *smallest real change* (e.g. 2 mm for tumour size).
+  - Values reported as earlier ones ("now 20 mm, previously 25 mm", "from 25 mm to 20 mm") are not taken as the current size.
+  - Counts work too: "5 microbleeds", "two aneurysms" ("multiple" gives no number).
+- **Duplicate reports**, checked within each patient (MRNs compared without spaces or leading zeros, so 001234 = 1234):
+  - identical text (ignoring case, spacing and punctuation): *exact duplicate*;
+  - the same accession number with different text: an edited or addended version, the longest is kept;
+  - the same patient and date where one report is contained in the other: an earlier version.
+  
+  Choose **Remove** (listed on a *Duplicates removed* sheet), **Mark** (a *Duplicate* column; not counted per patient) or **Keep all**. The same MRN on a different date is follow-up, never a duplicate.
+- **Several profiles in one run** (Options…): each extra profile's class and score in Results, plus a *Profiles compared* sheet.
+- **Study summary** sheet: patient flow (rows read → skipped → filtered → duplicates → analysed → patients by class), a characteristics table by patient class (median [IQR]) and a methods paragraph.
+- **De-identified export** (Options…): names after titles or labels, dates, phone numbers, e-mails, postcodes and long ID numbers in the report text become [NAME], [DATE]…; the MRN column is kept. Pattern rules cannot catch everything: check before sharing.
+- **Suggest terms from examples** (profile editor): from a spreadsheet of labelled reports, shows words and phrases much more common in positive (or negative) reports; tick to add them.
+- **Beyond radiology:** a *Radiology report sections* switch (off for pathology, surveys and notes) and example profiles: **Glioma follow-up**, **Pulmonary embolism on CTPA**, **Pathology – malignancy**, **Survey free text – keyword study**. All are starting points that have not been validated.
+
 ## What's new in v1.5
 - **Large spreadsheets no longer close the app.** Results are written to Excel row by row (50,000 reports: about 530 MB of memory instead of 3.5 GB). Errors are logged to `%LOCALAPPDATA%\Accio\accio.log`.
 - **New column-mapping screen.** Every column is shown as a card with its real header, its column letter, how full it is, what it looks like (long text, date, ID-like…) and example values. Pick the role from the card's dropdown, or click a column name in the sheet preview below it (first 50 rows; double-click a cell to read it all).
@@ -127,6 +144,8 @@ python -m accio "C:\reports" -p "profiles\Inflammatory CAA.json" -o results.xlsx
 python -m accio reports.xlsx --text-col "Report" --id-col "MRN" -p profile.json -o results.xlsx
 python -m accio reports.xlsx --text-col Findings --also-text Impression --id-col MRN --date-col "Exam date" ^
     --exam-col Exam --exam-contains "MRI, MR head" --date-from 2020-01-01 --keep Ward --header-row 3 -p profile.json
+python -m accio reports.xlsx --text-col Report --id-col MRN --date-col Date -p "profiles\Glioma follow-up (example).json" ^
+    --duplicates remove --stable-pct 10 --also-profile "profiles\Inflammatory CAA.json" --deid
 ```
 
 ## Privacy
