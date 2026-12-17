@@ -1,0 +1,13 @@
+showinfo Review sample of 20 patients (all their eligible reports grouped for one patient-level label) saved.  Accio's own answers were saved separately to “rev - Accio 
+privacy review asked first: True | files: ['rev - Accio key (do not share).xlsx', 'rev.xlsx']
+reviewer 1 dialog: 18 labels · 9 positive · 9 negative · 1 indeterminate (not counted as negative)
+label counts: {'Positive': 9, 'Negative': 9, 'Indeterminate': 1, 'Invalid (conflicting or unrecognised)': 0, 'Missing (sampled, no answer)': 1}
+weighted: False | note: Not weighted: 2 of 6 sampled Likely (1 indeterminate, 1 missing or invalid) patients have no label (no positive/negative answer). Design weights need 
+agreement: units 20 | both answered 19 | kappa3 0.6 | binary n 18 | missing R1 1 | to adjudicate 5
+GUI summary: Inter-rater (20 units): 19 answered by both · 3-category κ = 0.60 · binary κ = 0.67 (n = 18) · missing R1 1, R2 0 · 5 for adjudication
+showinfo 5 units listed for adjudication. Nothing was decided automatically.
+adjudication rows: 5 | first: ('RV-0001', 'Indeterminate', 'Positive') | statuses: {'pending'}
+validation sheets: ['Validation', 'Score cut-offs', 'Inter-rater', 'Disagreements']
+showinfo Review sample of 20 patients (all their eligible reports grouped for one patient-level label) saved.  Accio's own answers were saved separately to “other - Acci
+showerror The second reviewer's labels were NOT compared; nothing was changed.  The second workbook belongs to design 04395702CDC8, the first to 1B5C3423BE17.
+reviewer-2 workbook from another design -> comparison unchanged: True

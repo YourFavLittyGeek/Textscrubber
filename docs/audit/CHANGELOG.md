@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.8.7 — research integrity and reviewer workflow (release candidate, not released; 2026-12-17)
+Report: docs/audit/RESEARCH_INTEGRITY_1.8.7.md. Reviewer and privacy guide: docs/REVIEWER_GUIDE.md.
+* **M6.** `export_review` writes both files to a temporary folder beside the destination, then re-reads them and checks them as a pair: Design ID, cohort fingerprint, recomputed mapping digest and unit count.
+  * Publishing uses `os.replace`, one file after the other.
+  * A file is never replaced without `overwrite=True`; the GUI asks.
+  * A publishing failure rolls back, and previous files are restored. `ReviewExportIncomplete` names the recovery folder if even the rollback fails.
+  * Write and disk errors become `ReviewExportError`.
+* **Second reviewer.** `collect_label_states` and `translate_states` verify reviewer 2 against the same key and design. `rater_agreement` gives:
+  * five states and a full table;
+  * 3-category and binary agreement and kappa, with denominators;
+  * Wilson and bootstrap CIs;
+  * positive/negative agreement and prevalence/bias indices, with notes.
+
+  `export_adjudication` writes codes only and resolves nothing. The GUI adds a "Disagreements for adjudication…" button.
+* **M3.** Indeterminate, missing and invalid answers are counted separately in `verify_design`/`provenance` info, `validate` ("label counts", warnings), the weighting notes (per stratum), the validation workbook and the GUI. The 1.8.3 weighting rule is unchanged.
+* **M5.**
+  * New redaction rules: labelled IDs of any length, dates of birth, street addresses, ZIP codes, and the record's own identifiers and name fields.
+  * A review mode keeps dates.
+  * `privacy_scan` flags possible identifiers, listed in the key file's "Privacy review" sheet; the GUI shows a privacy review before export.
+  * The reviewer workbook's About sheet states the privacy status.
+  * Nothing is certified de-identified.
+* **Legacy path.** `translate_labels` is a deprecated wrapper. Codes are translated only via `translate_verified` with the workbook's provenance; no MRN fallback.
+* **Tests.** The 1.8.5 test that used unverified translation now uses the verified path. The GUI test harness answers the new privacy confirmation.
+
 ## 1.8.6 — targeted integrity corrections (release candidate, not released; 2026-12-17)
 Fixes exactly three findings of docs/audit/INDEPENDENT_AUDIT_1.8.5.md. Corrective report: docs/audit/CORRECTIVE_AUDIT_1.8.6.md.
 * **H1.** Key file and reviewer workbook must belong together.

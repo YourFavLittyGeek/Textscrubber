@@ -1,0 +1,23 @@
+accio 1.8.6
+== M6: key write fails after the workbook was written
+ error: OSError [Errno 28] No space left on device (simulated)
+ reviewer workbook without key left behind: True | key exists: False
+ existing key silently overwritten: True
+== Second rater: coded workbooks compare nothing
+ inter_rater (1.8.6 path, untranslated reviewer 2): {'n': 0, 'Reviewer 1 vs Reviewer 2': nan}
+ 1.8.7 API not present: cannot import name 'collect_label_states' from 'accio.research' (/tmp/claude-0/s/999575072757/scratchpad/wt186/accio/research.py)
+== M3: indeterminate reported as 'no label'
+ collect_labels info: {'unrecognised': 0, 'conflicting': 0, 'repeated': 0, 'indeterminate': 1}
+ label warnings: ['1 sampled cases have no label (unmatched sampled cases).'] | weighted_note: Not weighted: no labelled Possible cases.
+ 'indeterminate' anywhere in validate output: False
+== M5: de-identification
+  'John Smith was seen.'                                                 -> 'John Smith was seen.' | review mode: '(no review mode)'
+  'MRN 98765'                                                            -> 'MRN 98765' | review mode: '(no review mode)'
+  'MRN: 4521'                                                            -> 'MRN: 4521' | review mode: '(no review mode)'
+  'Acc# A12345'                                                          -> 'Acc# A12345' | review mode: '(no review mode)'
+  'Lives at 12 Oak Street, Springfield'                                  -> 'Lives at 12 Oak Street, Springfield' | review mode: '(no review mode)'
+  'Springfield, IL 62704'                                                -> 'Springfield, IL 62704' | review mode: '(no review mode)'
+  'DOB 01/02/1960'                                                       -> 'DOB [DATE]' | review mode: '(no review mode)'
+  'Aneurysm 7 mm measured 2024-03-01, previously 5 mm on 2023-01-01.'    -> 'Aneurysm 7 mm measured [DATE], previously 5 mm on [DATE].' | review mode: '(no review mode)'
+== Legacy translate_labels: wrong key re-assigns labels
+ translate_labels(codes of IR.xlsx, key of OTHER): {'M4': True, 'M3': False}

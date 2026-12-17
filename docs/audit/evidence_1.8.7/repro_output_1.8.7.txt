@@ -1,0 +1,25 @@
+accio 1.8.7
+== M6: key write fails after the workbook was written
+ error: ReviewExportError Writing the files failed (OSError: [Errno 28] No space left on device (simulated)); nothing was published and existing files were not touched.
+ reviewer workbook without key left behind: False | key exists: False
+ re-export refused: ReviewExportError Not overwritten without permission: “OW.xlsx”, “OW - Accio key (do not share).xlsx” alread
+ existing key silently overwritten: False
+== Second rater: coded workbooks compare nothing
+ inter_rater (1.8.6 path, untranslated reviewer 2): {'n': 0, 'Reviewer 1 vs Reviewer 2': nan}
+ 1.8.7 verified comparison: units 3 | both answered 3 | binary kappa 0.4
+== M3: indeterminate reported as 'no label'
+ label counts: {'Positive': 1, 'Negative': 1, 'Indeterminate': 1, 'Invalid (conflicting or unrecognised)': 0, 'Missing (sampled, no answer)': 0}
+ collect_labels info: {'unrecognised': 0, 'conflicting': 0, 'repeated': 0, 'indeterminate': 1}
+ label warnings: ['1 sampled units have no positive/negative label: 1 indeterminate, 0 missing (no answer), 0 invalid (unmatched sampled cases). None of them is counted as negative.'] | weighted_note: Not weighted: no labelled Possible cases (1 sampled Possible patients were labelled indeterminate).
+ 'indeterminate' anywhere in validate output: True
+== M5: de-identification
+  'John Smith was seen.'                                                 -> 'John Smith was seen.' | review mode: 'John Smith was seen.'
+  'MRN 98765'                                                            -> 'MRN [ID]' | review mode: 'MRN [ID]'
+  'MRN: 4521'                                                            -> 'MRN: [ID]' | review mode: 'MRN: [ID]'
+  'Acc# A12345'                                                          -> 'Acc# [ID]' | review mode: 'Acc# [ID]'
+  'Lives at 12 Oak Street, Springfield'                                  -> 'Lives at [ADDRESS]' | review mode: 'Lives at [ADDRESS]'
+  'Springfield, IL 62704'                                                -> 'Springfield, [ZIP]' | review mode: 'Springfield, [ZIP]'
+  'DOB 01/02/1960'                                                       -> 'DOB [DOB]' | review mode: 'DOB [DOB]'
+  'Aneurysm 7 mm measured 2024-03-01, previously 5 mm on 2023-01-01.'    -> 'Aneurysm 7 mm measured [DATE], previously 5 mm on [DATE].' | review mode: 'Aneurysm 7 mm measured 2024-03-01, previously 5 mm on 2023-01-01.'
+== Legacy translate_labels: wrong key re-assigns labels
+ translate_labels refused: KeyMismatchError This key maps review codes: labels can only be translated together with the reviewer workbook's prov
