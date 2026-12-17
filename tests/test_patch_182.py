@@ -7,7 +7,7 @@ from openpyxl import load_workbook
 
 from accio.engine import Profile, analyze
 from accio.export import export, export_review
-from accio.research import (DESIGN_ACCIO, REVIEW_ID, read_design, review_sample, sampling_design, validate,
+from accio.research import (DESIGN_ACCIO, REVIEW_ID, provenance, read_design, review_sample, sampling_design, validate,
                             verify_design)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -111,11 +111,10 @@ def test_verified_sample_gives_weighted_estimates(tmp_path):
     res = big()
     s, d, path, key = make_sample(tmp_path, res)
     labels, did = fill_labels(path, lambda rid: str(rid).startswith("M"))
-    ok, reasons, info = verify_design(read_design(key), res, "exclude_confirmed", labels, did)
-    assert ok, reasons
-    assert info["Sampled cases"] == len(s) and info["Sampled cases without a label"] == 0
-    v = validate(res, labels, REVIEW_ID, design=DESIGN_ACCIO, provenance={"verified": ok, "reasons": reasons,
-                                                                          "info": info})
+    prov = provenance(read_design(key), res, "exclude_confirmed", labels, did)
+    assert prov["verified"], prov["reasons"]
+    assert prov["info"]["Sampled cases"] == len(s) and prov["info"]["Sampled cases without a label"] == 0
+    v = validate(res, labels, REVIEW_ID, design=DESIGN_ACCIO, provenance=prov)
     assert "strict_w" in v and "verified" in v["design"]
 
 
@@ -166,9 +165,10 @@ def test_mixed_identifiers_keep_no_mrn_cases(tmp_path):
     no_mrn = [k for k in labels if str(k).startswith("(no MRN)")]
     sampled_no_mrn = [r for r in s if "MRN" not in r.meta]
     assert len(no_mrn) == len(sampled_no_mrn) and len(set(no_mrn)) == len(no_mrn)   # each its own unit
-    v = validate(res, labels, REVIEW_ID)
+    v = validate(res, labels, REVIEW_ID, provenance=provenance(read_design(key), res, "exclude_confirmed",
+                                                                labels, did))
     assert v["matched"] == len(s) and v["unmatched labels"] == 0                  # nothing lost
-    assert "reports without MRN count as their own patient" in v["unit"]
+    assert "a report without MRN is its own patient" in v["unit"]
     # MRN matching cannot reach them: they are reported as unmatched, not silently dropped
     v_mrn = validate(res, labels, "MRN")
     assert v_mrn["unmatched labels"] == len(no_mrn)
@@ -181,11 +181,11 @@ def test_unmatched_sampled_cases_reported(tmp_path):
     labels, did = fill_labels(path)
     first = next(iter(labels))
     labels.pop(first)                                  # reviewer skipped one case
-    ok, reasons, info = verify_design(read_design(key), res, "exclude_confirmed", labels, did)
-    assert ok and info["Sampled cases without a label"] == 1
-    v = validate(res, labels, REVIEW_ID, design=DESIGN_ACCIO, provenance={"verified": ok, "reasons": reasons,
-                                                                          "info": info})
+    prov = provenance(read_design(key), res, "exclude_confirmed", labels, did)
+    assert prov["verified"] and prov["info"]["Sampled cases without a label"] == 1
+    v = validate(res, labels, REVIEW_ID, design=DESIGN_ACCIO, provenance=prov)
     assert any("unmatched sampled cases" in w for w in v["warnings"])
+    assert "strict_w" not in v and "have no label" in v["weighted_note"]          # 1.8.3: withheld
 
 
 def test_report_level_review_ids(tmp_path):

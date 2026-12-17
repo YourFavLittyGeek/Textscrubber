@@ -453,18 +453,33 @@ def export_validation(val, profile, path):
         for k in ("TP", "FP", "FN", "TN", "N"):
             _append(ws, [f"{k} (estimated in cohort)", round(sw[k]), round(lw[k])])
         _append(ws, [])
-        _append(ws, ["Accio class", "Cases in cohort", "Labelled", "Weight (cases represented by each)"])
+        unit = val.get("weight unit", "unit")
+        _append(ws, ["Methods", f"Weighting method: {val.get('method', '')}. Unit: {unit}. "
+                     f"{val.get('assumption', '')} Each labelled {unit} was weighted by (eligible {unit}s in its "
+                     "Accio class) / (" + ("sampled" if val.get("method", "").startswith("design") else "labelled")
+                     + f" {unit}s in that class); 95 % confidence intervals by stratified bootstrap (1,000 "
+                     "resamples, seed 2026)."])
+        for name in ("bounds missing all negative", "bounds missing all positive"):
+            if name in val:
+                b_ = val[name]
+                _append(ws, [f"Sensitivity analysis: {name[7:]}", f"Likely: sensitivity {b_['strict']['Sensitivity']:.1%}",
+                             f"Likely+Possible: sensitivity {b_['lenient']['Sensitivity']:.1%}"])
+    elif val.get("weighted_note"):
+        _append(ws, ["Corrected for sampling", val["weighted_note"]])
+    _append(ws, [])
+    _append(ws, ["Weighting performed", "yes" if val.get("weighted") else "no"])
+    for label_, k_ in (("Eligible reports", "eligible reports"), ("Eligible patient units", "eligible patient units"),
+                       ("Unmatched labels", "unmatched labels")):
+        if k_ in val:
+            _append(ws, [label_, val[k_]])
+    if val.get("sampled"):
+        _append(ws, ["Accio class (stratum)", "Eligible units", "Sampled units", "Labelled sampled units",
+                     "Sampled units without a label", "Weight"])
         for c in ws[ws._current_row]:
             c.fill, c.font = HEAD_FILL, HEAD_FONT
         for c in ("Likely", "Possible", "Unlikely"):
-            _append(ws, [c, val["cohort"][c], val["sampled"][c], round(val["weights"][c], 2)])
-        _append(ws, [])
-        _append(ws, ["Methods", "Because the reference-standard sample was stratified by Accio class, each labelled case "
-                     "was weighted by the inverse of its class sampling fraction (cohort count / labelled count) to "
-                     "estimate cohort-level accuracy; 95 % confidence intervals were obtained by stratified bootstrap "
-                     "(1,000 resamples, seed 2026)."])
-    elif val.get("weighted_note"):
-        _append(ws, ["Corrected for sampling", val["weighted_note"]])
+            _append(ws, [c, val["cohort"][c], val["sampled"][c], val["labelled"][c], val["missing"][c],
+                         round(val["weights"][c], 4) if val.get("weights") else "not weighted"])
     if val.get("unit"):
         _append(ws, [])
         _append(ws, ["Unit of analysis", val["unit"]])
@@ -477,7 +492,6 @@ def export_validation(val, profile, path):
                 _append(ws, ["Not verified because", r_])
             for k_, v_ in (prov.get("info") or {}).items():
                 _append(ws, [k_, v_])
-        _append(ws, ["Unmatched labels", val.get("unmatched labels", 0)])
     for w in val.get("warnings", []):
         _append(ws, ["Warning", w])
 

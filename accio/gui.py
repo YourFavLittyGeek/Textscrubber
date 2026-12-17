@@ -1811,7 +1811,7 @@ class AccioApp(ctk.CTk):
         return v if v in POLICIES else DEFAULT_POLICY
 
     def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id=""):
-        from .research import DESIGN_ACCIO, read_design, verify_design
+        from .research import DESIGN_ACCIO, provenance, read_design
         prov = None
         if design == DESIGN_ACCIO:
             kp = filedialog.askopenfilename(title="Key file of this review sample (… Accio key (do not share).xlsx)",
@@ -1820,9 +1820,7 @@ class AccioApp(ctk.CTk):
                 prov = {"verified": False, "reasons": ["no key file given"]}
             else:
                 try:
-                    d = read_design(kp)
-                    ok, reasons, info = verify_design(d, self.results, self._policy(), labels, design_id)
-                    prov = {"verified": ok, "reasons": reasons, "info": info, "Design ID": d.get("Design ID")}
+                    prov = provenance(read_design(kp), self.results, self._policy(), labels, design_id)
                 except Exception as e:     # noqa: BLE001 - reported, never weighted
                     prov = {"verified": False, "reasons": [f"key file could not be read: {e}"]}
             if not prov["verified"]:

@@ -51,6 +51,9 @@ All three pass on ea5ca00.
   class breaks verification (by design: the recorded probabilities would no longer hold).
 * Older review samples (made before 1.8.2) have no Design ID and cannot be verified; their results are unweighted.
 * Non-response among sampled cases is reported but not modelled: weights use labelled counts per stratum.
+  **Correction (1.8.3):** this statement was inaccurate. Dividing by labelled counts silently re-weighted for
+  missing labels, and with Review ID labels the cohort counts were report-level for patient samples. Both are
+  fixed in 1.8.3; see FINAL_STATISTICAL_WEIGHTING_AUDIT_1.8.3.md.
 * Not tested: the GUI on Windows itself, installing the built installer, type checking.
 * OCR is not built in; sides written after values in lists are not split.
 * Accio is not clinically validated.

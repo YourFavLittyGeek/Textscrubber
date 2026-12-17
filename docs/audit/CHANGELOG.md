@@ -1,6 +1,12 @@
 # Changelog
 
-## 1.8.2 — cohort consistency and validation provenance (release candidate, not released; 2026-12-17)
+## 1.8.3 — patient-level weighting correction and nonresponse (release candidate, not released; 2026-12-17)
+* cohort_counts / sampling_weighted take the sampling unit explicitly ('patient' or 'report'); Review ID never implies a unit; the unit comes from the verified design. Recorded stratum counts are cross-checked.
+* Design weights = eligible / sampled per stratum, only when every sampled unit is labelled; otherwise withheld. Nonresponse-adjusted weighting is a separate, explicit method with bounds.
+* Validation sheet: eligible reports and patient units, per-stratum sampled / labelled / missing, weighting performed, method and assumptions.
+* Tests: test_weighting_183.py (13, hand-calculated). See FINAL_STATISTICAL_WEIGHTING_AUDIT_1.8.3.md.
+
+## 1.8.2 — cohort consistency and validation provenance (branch commit, not released; 2026-12-17)
 * Selected eligibility policy passed explicitly to class_paths, measurement_followup, finding_followup, timeline, undated_in_followup and followup._patients (policy is now a required argument).
 * Review ID per unit (no-MRN reports keep their own stable ID); Design ID and cohort fingerprint in the review sample and key file; verify_design gates weighted estimates; unmatched labels and unlabelled sampled cases reported.
 * Tests: test_patch_182.py (13). See FINAL_RELEASE_AUDIT_1.8.2.md.

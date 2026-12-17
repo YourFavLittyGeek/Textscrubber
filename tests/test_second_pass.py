@@ -12,7 +12,7 @@ from accio.eligibility import (EXCLUDE_CONFIRMED, EXCLUDE_CONFIRMED_AND_SUSPECTE
 from accio.engine import Profile, Result, analyze
 from accio.ingest import EXTRACTED, FAILED, PARTIAL, PASSWORD, SCANNED, extract_document
 from accio.pipeline import INCOMPLETE_UNLIKELY, guard_incomplete, prepare_reports
-from accio.research import (DESIGN_ACCIO, cohort_counts, collect_labels, grouped_cv, match_labels,
+from accio.research import (DESIGN_ACCIO, strata_rows, cohort_counts, collect_labels, grouped_cv, match_labels,
                             patient_rollup, review_sample, sampling_design, validate)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -305,7 +305,8 @@ def test_weighted_only_with_known_design_and_hand_computed():
     labels = {k: v for k, v in truth.items() if not (k.startswith("U") and int(k[1:]) >= 5)}
     v_unknown = validate(res, labels, "MRN")
     assert "strict_w" not in v_unknown and "not known" in v_unknown["weighted_note"]
-    v = validate(res, labels, "MRN", design=DESIGN_ACCIO, provenance={"verified": True})
+    st = strata_rows({"Likely": 4, "Possible": 6, "Unlikely": 10}, {"Likely": 4, "Possible": 6, "Unlikely": 5})
+    v = validate(res, labels, "MRN", design=DESIGN_ACCIO, provenance={"verified": True, "strata": st})
     # Lenient (Likely+Possible positive). Weights: Likely 4/4=1, Possible 6/6=1, Unlikely 10/5=2.
     # TP = 3 + 2 = 5; FN = 1 (U0) * 2 = 2 -> sensitivity 5/7
     assert v["lenient_w"]["Sensitivity"][0] == pytest.approx(5 / 7)

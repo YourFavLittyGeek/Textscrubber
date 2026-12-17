@@ -191,6 +191,8 @@ def match_labels(results, labels, key, policy=DEFAULT_POLICY):
 # How the labelled cases were chosen. Only a sample whose inclusion probabilities are known (Accio's own
 # stratified review sample, drawn from this same run and policy) can be re-weighted to the cohort.
 DESIGN_ACCIO = "Accio stratified review sample (this run)"
+DESIGN_WEIGHTED = "design-weighted (inverse inclusion probability, complete labels)"
+NONRESPONSE_ADJUSTED = "nonresponse-adjusted (labelled cases re-weighted within stratum)"
 DESIGNS = (DESIGN_ACCIO, "External probability sample", "Consecutive cohort", "Expert-reviewed cohort",
            "Convenience sample", "Unknown")
 
@@ -269,14 +271,36 @@ def read_design(key_path):
     wb = load_workbook(key_path, read_only=True)
     if "Sampling design" not in wb.sheetnames:
         raise ValueError("This key file has no 'Sampling design' sheet (made before 1.8.2?).")
-    d, sampled = {}, []
+    d, sampled, strata, head = {}, [], [], None
     for row in wb["Sampling design"].iter_rows(values_only=True):
-        if row and row[0] == "Sampled review ID":
+        if not row or row[0] is None:
+            continue
+        if row[0] == "Sampled review ID":
             sampled.append(str(row[1]))
-        elif row and row[0] and len(row) > 1 and row[1] is not None and not str(row[0]).startswith("Stratum"):
+        elif row[0] == "Stratum (Accio class)":
+            head = [str(h) for h in row if h is not None]
+        elif head and row[0] in RANK:
+            strata.append({h: (None if v in (None, "—") else v) for h, v in zip(head, row)})
+        elif len(row) > 1 and row[1] is not None:
             d.setdefault(str(row[0]), str(row[1]))
-    d["sampled"] = sampled
+    d["sampled"], d["strata"] = sampled, strata
     return d
+
+
+def strata_rows(eligible_counts, sampled_counts, requested=None):
+    """The design's stratum table (as sampling_design writes it) from eligible and sampled counts."""
+    return [{"Stratum (Accio class)": c, "Eligible": eligible_counts.get(c, 0),
+             "Requested": (requested or {}).get(c, 0), "Sampled": sampled_counts.get(c, 0),
+             "Inclusion probability": (sampled_counts.get(c, 0) / eligible_counts[c]) if eligible_counts.get(c) else None,
+             "Sampling weight": (eligible_counts[c] / sampled_counts[c]) if sampled_counts.get(c) else None}
+            for c in RANK]
+
+
+def provenance(design, results, policy, labels, labels_design_id=""):
+    """Everything validate() needs to decide on weighting, from a key file's design (read_design)."""
+    ok, reasons, info = verify_design(design, results, policy, labels, labels_design_id)
+    return {"verified": ok, "reasons": reasons, "info": info, "Design ID": design.get("Design ID"),
+            "unit": design.get("Unit"), "strata": design.get("strata", [])}
 
 
 def verify_design(design, results, policy, labels, labels_design_id=""):
@@ -291,6 +315,13 @@ def verify_design(design, results, policy, labels, labels_design_id=""):
         reasons.append(f"sample drawn under policy {design.get('Policy')}, current analysis uses {policy}")
     if unit not in ("patient", "report") or design.get("Cohort fingerprint") != cohort_fingerprint(results, unit, policy):
         reasons.append("the current results are not the cohort the sample was drawn from (fingerprint differs)")
+    if unit in ("patient", "report") and design.get("strata"):
+        rec = {str(r["Stratum (Accio class)"]): int(r["Eligible"] or 0) for r in design["strata"]}
+        now = cohort_counts(results, unit, policy)
+        if any(rec.get(c, 0) != now[c] for c in RANK):
+            reasons.append(f"recorded eligible {unit} counts {rec} differ from the current counts {now}")
+    elif unit in ("patient", "report"):
+        reasons.append("the key file has no strata table")
     sampled = {norm_id(x) for x in design.get("sampled", [])}
     lab = {norm_id(k) for k in labels}
     info = {"Sampled cases": len(sampled), "Labelled sampled cases": len(sampled & lab),
@@ -300,7 +331,8 @@ def verify_design(design, results, policy, labels, labels_design_id=""):
     return not reasons, reasons, info
 
 
-def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", provenance=None):
+def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", provenance=None,
+             weighting=DESIGN_WEIGHTED):
     """Validation at two operating points plus a score-cut-off table and error list. Cohort-weighted
     estimates are computed only when design is DESIGN_ACCIO AND provenance (from verify_design) is verified;
     a declared but unverified design gives unweighted results only."""
@@ -321,9 +353,26 @@ def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", prov
     out["design"], out["policy"] = design, policy
     prov = provenance or {}
     out["provenance"] = prov
-    if design == DESIGN_ACCIO and prov.get("verified"):
-        out.update(sampling_weighted(results, matched, key, policy=policy))
+    out["weighted"] = False
+    try:
+        unit = sampling_unit(prov.get("unit") or key)
+    except ValueError:
+        unit = None
+    elig = eligible(results, policy)
+    out["eligible reports"] = len(elig)
+    out["eligible patient units"] = len({patient_key(r) for r in elig})
+    if design == DESIGN_ACCIO and prov.get("verified") and unit:
+        if prov.get("unit") and key in ("MRN", "Accession") and UNIT_OF_KEY[key] != prov["unit"]:
+            out["weighted_note"] = (f"Not weighted: labels matched by {key} ({UNIT_OF_KEY[key]} level) but the "
+                                    f"sample was drawn by {prov['unit']}.")
+        else:
+            out.update(sampling_weighted(results, matched, unit, prov.get("strata"), policy=policy,
+                                         method=weighting))
+            out["weighted"] = "strict_w" in out
         out["design"] = design + f" — verified (design {prov.get('Design ID', '')})"
+    elif design == DESIGN_ACCIO and prov.get("verified"):
+        out["design"] = design + " — verified, but the sampling unit is unknown"
+        out["weighted_note"] = "Not weighted: the sampling unit was not recorded with the design."
     elif design == DESIGN_ACCIO:
         out["design"] = design + " — declared, NOT verified"
         out["weighted_note"] = ("The sample could not be verified as Accio's review sample of this cohort ("
@@ -332,9 +381,9 @@ def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", prov
     else:
         out["weighted_note"] = (f"Sampling design: {design}. Inclusion probabilities are not known, so no "
                                 "cohort-weighted estimate is given; the figures describe the labelled cases only.")
-    out["unit"] = ("patients (highest-ranked report)" if key == "MRN" else
-                   "review units (patients by MRN; reports without MRN count as their own patient)"
-                   if key == REVIEW_ID else "reports")
+    unit_text = {"patient": "patients (highest-ranked eligible report; a report without MRN is its own patient)",
+                 "report": "reports"}
+    out["unit"] = unit_text.get(unit, "review units (unit not recorded)")
     out["warnings"] = small_n_warnings(strict, "Likely-only") + small_n_warnings(lenient, "Likely+Possible")
     if len(matched) < len(labels):
         out["warnings"].append(f"{len(labels) - len(matched)} labels did not match any eligible {key} "
@@ -349,11 +398,25 @@ def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", prov
 # --------------------------------------------------------------------------- #
 # Correction for the stratified review sample
 # --------------------------------------------------------------------------- #
-def cohort_counts(results, key, policy=DEFAULT_POLICY):
-    """Size of each Accio class in the whole run, in the same unit as the labels
-    (patients when matching by MRN — their highest-ranked report — otherwise reports)."""
+UNIT_OF_KEY = {"MRN": "patient", "Accession": "report", "patient": "patient", "report": "report"}
+
+
+def sampling_unit(key_or_unit):
+    """'patient' or 'report'. The Review ID column can hold either, so it is NOT accepted here: the unit must
+    come from the verified sampling design."""
+    if key_or_unit not in UNIT_OF_KEY:
+        raise ValueError(f"the sampling unit cannot be inferred from {key_or_unit!r}; pass 'patient' or 'report'")
+    return UNIT_OF_KEY[key_or_unit]
+
+
+def cohort_counts(results, unit, policy=DEFAULT_POLICY):
+    """Eligible sampling units per Accio class (the sampling frame's strata).
+    unit 'patient' (or key 'MRN'): each patient once (patient_key: normalised MRN; a report without MRN is its
+    own patient), in the stratum of the highest-ranked eligible report — the same frame review_sample and
+    sampling_design use. unit 'report' (or key 'Accession'): each eligible report once, by its own class."""
+    unit = sampling_unit(unit)
     results = eligible(results, policy)
-    if key == "MRN":
+    if unit == "patient":
         by = defaultdict(list)
         for r in results:
             by[patient_key(r)].append(r)
@@ -395,24 +458,64 @@ def _weighted_table(rows, positive):
     return out
 
 
-def sampling_weighted(results, matched, key, reps=1000, seed=2026, policy=DEFAULT_POLICY):
-    """Inverse-probability weighting for a sample stratified by Accio's class.
 
-    Each labelled case stands for N_class / n_class cases of the whole cohort (e.g. one sampled Unlikely
-    report for 95 real ones). Without this, a stratified sample over-represents Likely/Possible cases and
-    makes sensitivity, PPV and NPV look different from the cohort. 95 % CIs: stratified bootstrap
-    (resampling within each class, fixed seed). Returns {} when a class present in the cohort has no
-    labelled case — the cohort value cannot be estimated then."""
-    N = cohort_counts(results, key, policy)
+
+def sampling_weighted(results, matched, unit, strata=None, reps=1000, seed=2026, policy=DEFAULT_POLICY,
+                      method=DESIGN_WEIGHTED):
+    """Cohort estimates from a sample stratified by Accio class, in the unit that was SAMPLED.
+
+    unit: 'patient' or 'report' (from the verified design; never guessed from the label column).
+    strata: the design's recorded rows (Stratum, Eligible, Sampled ...). Required: the recorded eligible counts
+    must equal the counts recalculated now, and the recorded sampled counts give the inclusion probabilities.
+
+    DESIGN_WEIGHTED (default): weight = N_c / sampled_c. Only when every sampled unit is labelled; otherwise no
+    estimate is returned (a missing label is never treated as negative, and the labelled cases alone would
+    not have the recorded inclusion probabilities).
+    NONRESPONSE_ADJUSTED (explicit choice): weight = N_c / labelled_c, which assumes that, within each stratum,
+    whether a case was labelled does not depend on its true status. Bounds are given by setting every missing
+    label to negative, then to positive, at the design weight N_c / sampled_c.
+    95 % CIs: stratified bootstrap within each class (fixed seed)."""
+    try:
+        unit = sampling_unit(unit)
+    except ValueError as e:
+        return {"weighted_note": f"Not weighted: {e}."}
+    N = cohort_counts(results, unit, policy)
     by = {c: [t for r, t in matched if r.classification == c] for c in RANK}
-    missing = [c for c in RANK if N[c] and not by[c]]
-    info = {"cohort": N, "sampled": {c: len(by[c]) for c in RANK}}
-    if missing or not matched:
-        info["weighted_note"] = ("Correction for sampling not possible: no labelled "
-                                 + " / ".join(missing) + " cases.") if missing else ""
+    labelled = {c: len(by[c]) for c in RANK}
+    info = {"weight unit": unit, "cohort": N, "labelled": labelled}
+    if not strata:
+        info["weighted_note"] = "Not weighted: the design's recorded strata were not supplied."
         return info
-    w = {c: (N[c] / len(by[c]) if by[c] else 0.0) for c in RANK}
-    info["weights"] = w
+    rec = {str(r["Stratum (Accio class)"]): r for r in strata}
+    rec_el = {c: int(rec[c]["Eligible"]) if c in rec else 0 for c in RANK}
+    sampled = {c: int(rec[c]["Sampled"]) if c in rec else 0 for c in RANK}
+    missing = {c: sampled[c] - labelled[c] for c in RANK}
+    info.update(sampled=sampled, missing=missing, recorded_eligible=rec_el)
+    if rec_el != N:
+        info["weighted_note"] = (f"Not weighted: the recorded eligible {unit} counts {rec_el} differ from the "
+                                 f"counts recalculated now {N}.")
+        return info
+    if any(v < 0 for v in missing.values()):
+        info["weighted_note"] = "Not weighted: more labelled units than sampled units in a stratum."
+        return info
+    absent = [c for c in RANK if N[c] and not by[c]]
+    if absent:
+        info["weighted_note"] = "Not weighted: no labelled " + " / ".join(absent) + " cases."
+        return info
+    if any(missing.values()) and method == DESIGN_WEIGHTED:
+        info["weighted_note"] = ("Not weighted: " + ", ".join(f"{missing[c]} of {sampled[c]} sampled {c}"
+                                                            for c in RANK if missing[c])
+                                 + f" {unit}s have no label. Design weights need every sampled unit labelled; "
+                                 "results below are unweighted and describe the labelled cases only.")
+        return info
+    if method == DESIGN_WEIGHTED:
+        w = {c: N[c] / sampled[c] if sampled[c] else 0.0 for c in RANK}
+        info["assumption"] = "Every sampled unit labelled; weights are the inverse inclusion probabilities."
+    else:
+        w = {c: N[c] / labelled[c] if labelled[c] else 0.0 for c in RANK}
+        info["assumption"] = ("Labelled units re-weighted within each stratum: assumes that, within a stratum, "
+                              "having a label does not depend on the true status (missing at random).")
+    info["weights"], info["method"] = w, method
     ops = {"strict": lambda c: c == "Likely", "lenient": lambda c: c != "Unlikely"}
     rng = random.Random(seed)
     boots = {o: [] for o in ops}
@@ -431,6 +534,12 @@ def sampling_weighted(results, matched, key, reps=1000, seed=2026, policy=DEFAUL
             hi = vals[int(0.975 * (len(vals) - 1))] if vals else float("nan")
             est[k] = (est[k], lo, hi)
         info[o + "_w"] = est
+    if method == NONRESPONSE_ADJUSTED and any(missing.values()):
+        dw = {c: N[c] / sampled[c] for c in RANK if sampled[c]}
+        for name, fill in (("missing all negative", False), ("missing all positive", True)):
+            rows = [(c, t, dw[c]) for c in RANK for t in by[c]] + [(c, fill, dw[c]) for c in RANK
+                                                                   for _ in range(missing[c])]
+            info["bounds " + name] = {o: _weighted_table(rows, f) for o, f in ops.items()}
     return info
 
 
