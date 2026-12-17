@@ -1,5 +1,7 @@
 # Performance report
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 Machine: Linux container (cloud VM), CPython 3.13 for the engine and export, 3.12 + Xvfb for the GUI.
 Each figure is a single run, so treat the absolute times as indicative; the ratios are the useful part.
 Baseline = commit `caeb777` (v1.3), checked out into a scratch folder and run with the same script

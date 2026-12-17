@@ -1,5 +1,7 @@
 # Test report
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 ## 1. Automated suite
 `python -m unittest discover -s tests` was executed on 2026-12-14:
 

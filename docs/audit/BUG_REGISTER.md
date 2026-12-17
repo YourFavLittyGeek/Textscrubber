@@ -1,5 +1,7 @@
 # Bug register — v1.4 audit
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 All defects were **reproduced before fixing**. The reproduction is the regression test named in the last
 column (`tests/test_regressions_v14.py`, run with `python -m unittest discover -s tests`). The "Expected"
 column gives the expected behaviour.

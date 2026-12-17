@@ -1,5 +1,7 @@
 # Text-processing audit
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 ## Principle
 Accio reads text and never rewrites it. The integrity requirement is therefore stricter than for a text
 cleaner: **the report shown, highlighted and exported must be byte-for-byte the report that was read,

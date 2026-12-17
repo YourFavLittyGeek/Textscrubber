@@ -1,5 +1,7 @@
 # Final handover — Accio v1.4
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 ## Discovered
 Accio is a context-aware clinical-text **screener**, not a text scrubber. Its main risks are silent
 misclassification and patient-data exposure, not damaged text. The audit found **22 confirmed defects plus

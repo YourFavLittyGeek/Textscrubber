@@ -12,7 +12,7 @@ from pathlib import Path
 from accio.engine import Profile, analyze, analyze_many, matching_view
 from accio.export import MAX_CELL, TRUNC_NOTE, export
 from accio.ingest import decode_bytes, read_rtf, read_table, read_text_file
-from accio.research import date_key, inter_rater, match_labels, norm_id, patient_rollup, validate
+from accio.research import date_key, inter_rater, match_labels, norm_id, patient_rollup, validate, DESIGN_ACCIO
 
 ROOT = Path(__file__).resolve().parents[1]
 P = Profile.load(ROOT / "profiles" / "Inflammatory CAA.json")
@@ -141,7 +141,7 @@ class SamplingWeights(unittest.TestCase):
                + [R(500 + i, "Unlikely") for i in range(9500)])
         lab = {**{f"A{i}": i < 45 for i in range(50)}, **{f"A{100 + i}": i < 20 for i in range(50)},
                **{f"A{500 + i}": i < 2 for i in range(100)}}
-        return validate(res, lab, "Accession")
+        return validate(res, lab, "Accession", design=DESIGN_ACCIO)
 
     def test_unweighted_overstates_sensitivity(self):
         v = self._val()
@@ -159,7 +159,7 @@ class SamplingWeights(unittest.TestCase):
     def test_unsampled_class_gives_note(self):
         from accio.engine import Result
         R = lambda i, c: Result(str(i), "", "", 0, c, True, {}, [], {"Accession": f"A{i}"})
-        v = validate([R(1, "Likely"), R(2, "Unlikely")], {"A1": True}, "Accession")
+        v = validate([R(1, "Likely"), R(2, "Unlikely")], {"A1": True}, "Accession", design=DESIGN_ACCIO)
         self.assertNotIn("strict_w", v)
         self.assertIn("Unlikely", v["weighted_note"])
 
@@ -167,7 +167,7 @@ class SamplingWeights(unittest.TestCase):
         from accio.engine import Result
         R = lambda i, c: Result(str(i), "", "", 0, c, True, {}, [], {"Accession": f"A{i}"})
         res = [R(i, ("Likely", "Possible", "Unlikely")[i % 3]) for i in range(30)]
-        v = validate(res, {f"A{i}": i % 2 == 0 for i in range(30)}, "Accession")   # everything labelled
+        v = validate(res, {f"A{i}": i % 2 == 0 for i in range(30)}, "Accession", design=DESIGN_ACCIO)   # everything labelled
         self.assertAlmostEqual(v["strict_w"]["Sensitivity"][0], v["strict"]["Sensitivity"][0])
 
     def test_export_has_corrected_table(self):

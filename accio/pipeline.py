@@ -71,3 +71,37 @@ def _count(items):
     for x in items:
         out[x] = out.get(x, 0) + 1
     return out
+
+
+INCOMPLETE_UNLIKELY = ("partially extracted: no finding on the readable pages, not classified "
+                       "(a finding may be on a page that could not be read)")
+
+
+def guard_incomplete(results, problems, include_incomplete=False):
+    """After analysis. A partially extracted document is never a definitive negative: if Accio found nothing on
+    its readable pages it is moved to the Not analysed list (with its extraction detail) instead of being
+    reported as Unlikely. If it found something, it stays in Results with a note; it is still left out of the
+    research analyses (eligibility.py) unless include_incomplete is set. include_incomplete=True keeps every
+    partial document as analysed (an explicit, recorded override). Returns (results, info)."""
+    from .eligibility import is_incomplete
+    if include_incomplete:
+        n = sum(1 for r in results if is_incomplete(r))
+        return results, ({"Partially extracted documents": f"{n} classified on their readable pages "
+                          "(override chosen by the user)"} if n else {})
+    kept, moved, flagged = [], 0, 0
+    for r in results:
+        if is_incomplete(r):
+            if r.classification == "Unlikely":
+                problems.append({"File": r.source or r.report_id, "Status": INCOMPLETE_UNLIKELY,
+                                 "Detail": r.meta.get("Extraction status", "")})
+                moved += 1
+                continue
+            r.meta["Classification note"] = ("partial extraction: finding seen on readable pages; other pages "
+                                             "not read; excluded from research analyses")
+            flagged += 1
+        kept.append(r)
+    info = {}
+    if moved or flagged:
+        info["Partially extracted documents"] = (f"{moved} not classified (nothing found on readable pages), "
+                                                 f"{flagged} kept with a note and excluded from research analyses")
+    return kept, info

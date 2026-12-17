@@ -1,5 +1,7 @@
 # Accio v1.2: code audit and roadmap
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 *Selim Tarabeah, MBBCh · audit of v1.1 (commit 71a9c26) and what changed in v1.2*
 
 ## 1. How the audit was done

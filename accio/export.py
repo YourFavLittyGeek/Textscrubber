@@ -198,7 +198,14 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         shown = [deidentify_result(r) for r in results]
     counts = Counter(r.classification for r in results)
     n = max(len(results), 1)
-    rows = patient_rollup(results)
+    from .eligibility import DEFAULT_POLICY, POLICY_TEXT, exclusions
+    from .followup import undated_in_followup
+    policy = run_info.get("Duplicate policy (research analyses)", DEFAULT_POLICY)
+    policy = policy if policy in POLICY_TEXT else DEFAULT_POLICY
+    run_info["Duplicate policy (research analyses)"] = f"{policy}: {POLICY_TEXT[policy]}"
+    excl = exclusions(results, policy, when=datetime.now().strftime("%Y-%m-%d %H:%M"))
+    undated = undated_in_followup(results, policy)
+    rows = patient_rollup(results, policy)
     pc = Counter(d["Patient classification"] for d in rows)
     cc = Counter(k for r in results for k, v in r.found.items() if v > 0)
 
@@ -254,7 +261,7 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         d["Measurements over time"] = "; ".join(by_mrn.get(d["MRN"], []))
 
     # ---------------- Study summary (flow, Table 1, methods) ----------------
-    _study_summary(wb, results, profile, rows, mrows, frows, removed or [], flow or {}, deid, stable_pct)
+    _study_summary(wb, results, profile, rows, mrows, frows, removed or [], flow or {}, deid, stable_pct, policy=policy)
 
     # ---------------- Patients ----------------
     pt = wb.create_sheet("Patients")
@@ -337,6 +344,15 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
             for r in shown for e in r.measure_evidence],
             {"Sentence": 100, "Location": 22, "Location from": 18, "Measurement": 20},
             empty_note="No measurement values were found.")
+
+    # ---------------- Reports left out of research analyses (still in Results) ----------------
+    if excl or undated:
+        _dict_sheet(wb, "Exclusions", excl + [
+            {"Report": r.source or r.report_id, "MRN": r.meta.get("MRN", ""), "Accession": r.meta.get("Accession", ""),
+             "Report date": r.meta.get("Report date (as written)", r.meta.get("Report date", "")),
+             "Status": "follow-up only", "Reason": why, "Policy": policy,
+             "Classification (shown in Results)": r.classification} for r, why in undated],
+            {"Report": 26, "Reason": 50, "Representative report": 22})
 
     # ---------------- Duplicates left out ----------------
     if removed:
@@ -452,6 +468,8 @@ def export_validation(val, profile, path):
     if val.get("unit"):
         _append(ws, [])
         _append(ws, ["Unit of analysis", val["unit"]])
+        _append(ws, ["Sampling design (as declared)", val.get("design", "Unknown")])
+        _append(ws, ["Duplicate policy", val.get("policy", "")])
     for w in val.get("warnings", []):
         _append(ws, ["Warning", w])
 
@@ -483,7 +501,7 @@ def export_validation(val, profile, path):
     return path
 
 
-def export_review(sample, path):
+def export_review(sample, path, design=None):
     """Blinded review sheet: the reviewer sees the report, not Accio's answer."""
     wb = Workbook()
     ws = wb.active
@@ -508,11 +526,21 @@ def export_review(sample, path):
     _header(key, ["Review #", "MRN", "Accession", "Accio classification", "Score"], [9, 16, 16, 18, 8])
     for i, r in enumerate(sample, 1):
         _append(key, [i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.classification, r.score])
+    if design:
+        ds = kb.create_sheet("Sampling design")
+        for k, v in design.items():
+            if k != "strata":
+                _append(ds, [k, str(v)])
+        _append(ds, [])
+        cols = list(design["strata"][0].keys())
+        _header(ds, cols, [22, 10, 10, 10, 20, 16])
+        for row in design["strata"]:
+            _append(ds, [round(v, 4) if isinstance(v, float) else ("—" if v is None else v) for v in row.values()])
     kb.save(key_path)
     return path, key_path
 
 
-def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, deid, stable_pct):
+def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, deid, stable_pct, policy=None):
     """Patient flow, a characteristics table by patient class, and a methods paragraph."""
     from .research import date_key
     ss = wb.create_sheet("Study summary")
@@ -539,10 +567,14 @@ def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, dei
         steps.append(("  − excluded by date / exam filters", flow["filtered"]))
     if removed:
         steps.append(("  − duplicate reports removed", len(removed)))
-    marked = sum(1 for r in results if r.meta.get("Duplicate"))
-    steps.append(("Reports analysed", len(results)))
-    if marked:
-        steps.append(("  of which marked as duplicates (not counted per patient)", marked))
+    from .eligibility import DEFAULT_POLICY, exclusion_reason
+    policy = policy or DEFAULT_POLICY
+    left = Counter(exclusion_reason(r, policy).partition(":")[0] for r in results)
+    steps.append(("Reports analysed (all listed in Results)", len(results)))
+    for why, n_ in sorted(left.items()):
+        if why:
+            steps.append((f"  − {why} (not counted in patient / research analyses; see Exclusions)", n_))
+    steps.append(("Reports in research analyses", left.get("", 0)))
     steps.append(("Patients", len(prows)))
     steps += [(f"  → {k}", pc.get(k, 0)) for k in ("Likely", "Possible", "Unlikely")]
     steps.append(("Patients with 2 or more reports", sum(1 for d in prows if d["Reports"] > 1)))
@@ -559,7 +591,7 @@ def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, dei
     from .research import NO_MRN, patient_key
     shown = {}
     for r in results:
-        if not r.meta.get("Duplicate"):
+        if not exclusion_reason(r, policy):
             k = patient_key(r)
             shown.setdefault(k, r.meta.get("MRN") or NO_MRN + (r.source or r.report_id))
             res_by_mrn.setdefault(shown[k], []).append(r)
@@ -593,13 +625,23 @@ def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, dei
 
     title("Methods text (edit before use)")
     parts = []
-    if removed or marked:
-        parts.append("Duplicate reports were identified within each patient (medical record numbers compared "
-                     "ignoring spaces and leading zeros): reports with identical text (ignoring case, spacing and "
-                     "punctuation), earlier versions of the same accession number (the longest report was kept "
-                     "as the final version), and reports on the same date whose text was wholly contained in "
-                     f"another; {len(removed) or marked} such reports were "
-                     f"{'excluded' if removed else 'flagged and not counted at patient level'}.")
+    marked = sum(1 for r in results if r.meta.get("Duplicate"))
+    suspected = sum(1 for r in results if r.meta.get("Duplicate check"))
+    if removed or marked or suspected:
+        parts.append("Duplicate reports were identified by explicit rules: identical files (same SHA-256), the "
+                     "same patient (medical record numbers compared ignoring spaces and leading zeros) with the "
+                     "same date and text, earlier versions of the same accession number within one patient (the "
+                     "longest report was kept), and same-day reports wholly contained in another report of the "
+                     "same patient. Reports without a medical record number were never treated as the same "
+                     "patient. "
+                     + (f"{len(removed)} confirmed duplicates were moved out of the results. " if removed else "")
+                     + (f"{marked} confirmed duplicates were kept in the results but " +
+                        ("excluded from" if policy != "include_all" else "included in") +
+                        " patient-level and research analyses. " if marked else "")
+                     + (f"{suspected} further reports with identical text but no proof of duplication (other date, "
+                        "other or missing medical record number) were flagged for review and "
+                        + ("excluded." if policy == "exclude_confirmed_and_suspected" else "retained.")
+                        if suspected else ""))
     if mrows or frows:
         parts.append("For patients with more than one report, reports were ordered by date. For each "
                      "measurement, the change from the first to the last available value was classified as "

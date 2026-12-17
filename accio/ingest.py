@@ -90,6 +90,10 @@ EXTRACTED, EMPTY, SCANNED, PASSWORD, UNSUPPORTED, FAILED, PARTIAL = (
     "partially extracted")
 
 
+def _pages(nums):
+    return ", ".join(map(str, nums))
+
+
 def extract_document(path: Path):
     """Return (text, status, detail). Text is "" unless status is EXTRACTED or PARTIAL.
     A file that cannot be read is never turned into report text: earlier versions analysed the error message
@@ -107,13 +111,25 @@ def extract_document(path: Path):
                         return "", PASSWORD, ""
                 except Exception:
                     return "", PASSWORD, ""
-            pages = [(pg.extract_text() or "") for pg in reader.pages]
-            with_text = sum(1 for t in pages if len(t.strip()) >= 20)
+            pages, failed = [], []
+            for n, pg in enumerate(reader.pages, 1):
+                try:
+                    pages.append(pg.extract_text() or "")
+                except Exception:          # one damaged page: recorded, the rest is still read
+                    pages.append("")
+                    failed.append(n)
+            if not pages:
+                return "", EMPTY, "0 pages"
+            blank = [n for n, t in enumerate(pages, 1) if len(t.strip()) < 20 and n not in failed]
             text = "\n".join(pages)
-            if pages and with_text == 0:
-                return "", SCANNED, f"{len(pages)} page(s) without a text layer"
-            if with_text < len(pages):
-                return text, PARTIAL, f"{len(pages) - with_text} of {len(pages)} page(s) without text (scanned?)"
+            if len(blank) + len(failed) == len(pages):
+                return "", (FAILED if failed and not blank else SCANNED), (
+                    f"{len(pages)} page(s) without a text layer" if not failed else
+                    f"page(s) {_pages(failed)} could not be read; page(s) {_pages(blank) or 'none'} without text")
+            if blank or failed:
+                missing = (([f"page(s) {_pages(failed)} could not be read"] if failed else [])
+                           + ([f"page(s) {_pages(blank)} without text (scanned or blank)"] if blank else []))
+                return text, PARTIAL, f"{len(blank) + len(failed)} of {len(pages)} pages: " + "; ".join(missing)
         elif ext == ".docx":
             text = read_docx(path)
         else:

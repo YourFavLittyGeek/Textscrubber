@@ -19,8 +19,9 @@ import customtkinter as ctk
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import export, export_review, export_validation
-from .pipeline import prepare_reports
-from .research import inter_rater, learn_weights, parse_label, review_sample, sha256_file, validate
+from .pipeline import guard_incomplete, prepare_reports
+from .research import (DESIGNS, collect_labels, inter_rater, learn_weights, parse_label, review_sample, sampling_design,
+                       sha256_file, validate)
 from .project import AUTOSAVE_NAME, load_project, save_project
 from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
                      sheet_names, split_header)
@@ -787,7 +788,9 @@ class ColumnMapper(ctk.CTkToplevel):
         self.destroy()
 
 
-RUN_DEFAULTS = {"dups": "Mark", "followup": True, "stable_pct": 10.0, "deid": False, "pseudo": False, "also": []}
+POLICY_LABELS = {"Exclude confirmed": "exclude_confirmed",
+                 "Exclude confirmed + suspected": "exclude_confirmed_and_suspected", "Include all": "include_all"}
+RUN_DEFAULTS = {"dups": "Mark", "policy": "exclude_confirmed", "followup": True, "stable_pct": 10.0, "deid": False, "pseudo": False, "also": []}
 
 
 def run_options() -> dict:
@@ -798,7 +801,9 @@ def run_options() -> dict:
 
 def describe_run_options(o, current=None) -> str:
     also = [p for p in o.get("also", []) if p != current]
-    bits = [{"Remove": "duplicates removed", "Mark": "duplicates marked", "Keep all": "duplicates kept"}[o["dups"]],
+    bits = [{"Remove": "duplicates removed", "Mark": "duplicates marked", "Keep all": "duplicates kept"}[o["dups"]]
+            + ("" if o.get("policy", "exclude_confirmed") == "exclude_confirmed" else
+               " (suspected excluded)" if o["policy"] == "exclude_confirmed_and_suspected" else " (all counted)"),
             f"follow-up on (stable ±{o['stable_pct']:g}%)" if o["followup"] else "follow-up off"]
     if o["deid"]:
         bits.append("text de-identified")
@@ -834,7 +839,12 @@ class RunOptionsDialog(ctk.CTkToplevel):
                      font=F(11),
                      text_color=MUTED, wraplength=680, justify="left").pack(anchor="w", padx=18)
         self.dups = tk.StringVar(value=o["dups"])
-        seg(c, ["Mark", "Remove", "Keep all"], variable=self.dups).pack(anchor="w", padx=18, pady=(8, 14))
+        seg(c, ["Mark", "Remove", "Keep all"], variable=self.dups).pack(anchor="w", padx=18, pady=(8, 4))
+        ctk.CTkLabel(c, text="In patient counts, follow-up, sampling and validation (reports stay in Results):",
+                     font=F(11), text_color=MUTED).pack(anchor="w", padx=18)
+        inv = {v: k for k, v in POLICY_LABELS.items()}
+        self.policy = tk.StringVar(value=inv.get(o.get("policy"), "Exclude confirmed"))
+        seg(c, list(POLICY_LABELS), variable=self.policy).pack(anchor="w", padx=18, pady=(4, 14))
 
         c = card(self)
         c.pack(fill="x", **pad)
@@ -906,7 +916,7 @@ class RunOptionsDialog(ctk.CTkToplevel):
         except (ValueError, AssertionError):
             self.err.configure(text="Stable margin must be a number from 0 to 100.")
             return
-        o = {"dups": self.dups.get(), "followup": bool(self.fu.get()), "stable_pct": pct,
+        o = {"dups": self.dups.get(), "policy": POLICY_LABELS[self.policy.get()], "followup": bool(self.fu.get()), "stable_pct": pct,
              "deid": bool(self.deid.get()), "pseudo": bool(self.pseudo.get()), "also": [n for n, v in self.also.items() if v.get()]}
         save_settings(run_options=o)
         self.on_done(o)
@@ -920,7 +930,7 @@ class LabelsDialog(ctk.CTkToplevel):
     def __init__(self, master, path, on_done):
         super().__init__(master, fg_color=BG)
         self.title(f"{APP_NAME} – Expert labels")
-        self.geometry("620x420")
+        self.geometry("620x470")
         self.path, self.on_done = path, on_done
         sheets = sheet_names(path)
         self.sheet = tk.StringVar(value=sheets[0] if sheets else "")
@@ -933,7 +943,9 @@ class LabelsDialog(ctk.CTkToplevel):
         g.pack(fill="x", padx=18, pady=16)
         self.key = tk.StringVar(value="MRN")
         self.id_col, self.lab_col = tk.StringVar(), tk.StringVar()
-        rows = [("Sheet", None), ("Match reports on", None), ("ID column", self.id_col), ("Label column", self.lab_col)]
+        self.design = tk.StringVar(value="Unknown")
+        rows = [("Sheet", None), ("Match reports on", None), ("ID column", self.id_col), ("Label column", self.lab_col),
+                ("Cases chosen by", None)]
         for i, (lbl, _v) in enumerate(rows):
             ctk.CTkLabel(g, text=lbl, font=F(13), text_color=MUTED, width=150, anchor="w").grid(row=i, column=0,
                                                                                               sticky="w", pady=5)
@@ -943,6 +955,7 @@ class LabelsDialog(ctk.CTkToplevel):
         self.id_menu.grid(row=2, column=1)
         self.lab_menu = option_menu(g, [], self.lab_col, lambda _: self._count(), width=300)
         self.lab_menu.grid(row=3, column=1)
+        option_menu(g, list(DESIGNS), self.design, None, width=300).grid(row=4, column=1)
         self.info = ctk.CTkLabel(self, text="", font=F(12), text_color=MUTED, anchor="w", justify="left")
         self.info.pack(fill="x", padx=24)
         bot = ctk.CTkFrame(self, fg_color="transparent")
@@ -974,21 +987,11 @@ class LabelsDialog(ctk.CTkToplevel):
         if self.id_col.get() not in self.header or self.lab_col.get() not in self.header:
             return {}, 0
         ii, li = self.header.index(self.id_col.get()), self.header.index(self.lab_col.get())
-        labels, unknown, conflict = {}, 0, set()
-        for r in self.rows:
-            k = _fmt(r[ii]) if ii < len(r) else ""
-            v = parse_label(_fmt(r[li])) if li < len(r) and r[li] is not None else None
-            if not k or (li < len(r) and (r[li] is None or str(r[li]).strip() == "")):
-                continue
-            if v is None:
-                unknown += 1
-                continue
-            if k in labels and labels[k] != v:
-                conflict.add(k)      # same patient labelled both ways: leave out, do not guess
-            labels[k] = v
-        for k in conflict:
-            labels.pop(k, None)
-        self.conflicts = len(conflict)
+        labels, info = collect_labels(((_fmt(r[ii]) if ii < len(r) else ""),
+                                       (_fmt(r[li]) if li < len(r) and r[li] is not None else None))
+                                      for r in self.rows)
+        unknown = info["unrecognised"]
+        self.conflicts = info["conflicting"]
         return labels, unknown
 
     def _count(self):
@@ -1004,7 +1007,10 @@ class LabelsDialog(ctk.CTkToplevel):
         if not labels:
             self.info.configure(text="No usable labels found — check the columns.", text_color=_t("bad"))
             return
-        self.on_done(labels, self.key.get(), unknown)
+        if self.on_done.__name__ == "_labels_loaded":
+            self.on_done(labels, self.key.get(), unknown, self.design.get())
+        else:
+            self.on_done(labels, self.key.get(), unknown)
         self.destroy()
 
 
@@ -1764,9 +1770,11 @@ class AccioApp(ctk.CTk):
         if not p:
             return
         has_mrn = any(str(r.meta.get("MRN") or "").strip() for r in self.results)
-        sample = review_sample(self.results, unit="patient" if has_mrn else "report")
+        unit, per = ("patient" if has_mrn else "report"), {"Likely": 50, "Possible": 50, "Unlikely": 100}
+        sample = review_sample(self.results, per, unit=unit, policy=self._policy())
+        design = sampling_design(self.results, sample, per, 2026, unit, self._policy())
         try:
-            _p, key_path = export_review(sample, p)
+            _p, key_path = export_review(sample, p, design)
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
         unit = "patients (one report each, their highest-ranked)" if has_mrn else "reports"
@@ -1784,8 +1792,13 @@ class AccioApp(ctk.CTk):
         if p:
             LabelsDialog(self, p, self._labels_loaded)
 
-    def _labels_loaded(self, labels, key, unknown):
-        self.val = validate(self.results, labels, key)
+    def _policy(self):
+        from .eligibility import DEFAULT_POLICY, POLICIES
+        v = (getattr(self, "run_info", None) or {}).get("Duplicate policy (research analyses)", DEFAULT_POLICY)
+        return v if v in POLICIES else DEFAULT_POLICY
+
+    def _labels_loaded(self, labels, key, unknown, design="Unknown"):
+        self.val = validate(self.results, labels, key, self._policy(), design)
         self.val["unknown"] = unknown
         self.labels1 = labels
         self.val_save_btn.configure(state="normal")
@@ -1837,13 +1850,13 @@ class AccioApp(ctk.CTk):
         if key != self.val["key"]:
             return messagebox.showwarning(APP_NAME, f"Match both reviewers by the same identifier "
                                                     f"({self.val['key']}).")
-        self.val["inter_rater"] = inter_rater(self.results, self.labels1, labels, key)
+        self.val["inter_rater"] = inter_rater(self.results, self.labels1, labels, key, self._policy())
         self._show_validation()
 
     def learn_profile(self):
         prof = self.current_profile()
         try:
-            d, summary = learn_weights(self.results, self.labels1, self.val["key"], prof)
+            d, summary = learn_weights(self.results, self.labels1, self.val["key"], prof, self._policy())
         except ValueError as e:
             return messagebox.showwarning(APP_NAME, str(e))
         path = profiles_dir() / (safe_filename(d["name"]) + ".json")
@@ -2102,6 +2115,9 @@ class AccioApp(ctk.CTk):
                 for r, rep in zip(results, reports):
                     x = analyze(rep[2], xp)
                     r.others[xp.name] = {"class": x.classification, "score": x.score}
+            results, inc_info = guard_incomplete(results, prep.problems)
+            prep.info.update(inc_info)
+            flow["unreadable"] = len(prep.problems)
             self._ui(lambda: self.status.configure(text="Writing Excel file…"))
             run_info = {"Input": src, "Input type": "spreadsheet" if is_table else "folder of files",
                         "Input SHA-256": sha256_file(src), "Sheet": sheet or "",
@@ -2117,6 +2133,7 @@ class AccioApp(ctk.CTk):
                     "Empty reports skipped": flow["empty"],
                     "Reports excluded by filters": flow["filtered"]})
             run_info.update(prep.info)
+            run_info["Duplicate policy (research analyses)"] = opts.get("policy", "exclude_confirmed")
             try:
                 export(results, prof, out, include_text=inc, run_info=run_info, removed=removed, flow=flow,
                        problems=prep.problems,

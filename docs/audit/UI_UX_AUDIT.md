@@ -1,5 +1,7 @@
 # UI/UX audit
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 Context: you chose the **Percival** design system (cSS repo) in v1.1: tokens, sidebar, header bar,
 cards, light and dark themes. A full visual redesign would overturn that decision, so this audit fixes
 **workflow and usability** inside the existing system and lists larger design proposals in the roadmap.

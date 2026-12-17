@@ -1,5 +1,7 @@
 # Security and privacy audit
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 ## Data handled
 Radiology reports with MRNs, accession numbers and dates are protected health information. MRNs stay in
 every export by user decision (v1.3); exports must be stored under the institution's research data rules.

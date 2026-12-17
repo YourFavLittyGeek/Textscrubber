@@ -15,19 +15,35 @@ DMY, MDY, AUTO = "day-first", "month-first", "auto"
 OK, SERIAL, AMBIGUOUS, INVALID, MISSING = ("ok", "ok (Excel serial number)", "ambiguous (choose the date format)",
                                          "invalid", "missing")
 
-_ISO = re.compile(r"^\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?\s*$")
-_NUM = re.compile(r"^\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(?:[ T,]+(\d{1,2}):(\d{2})(?::\d{2})?)?\s*$")
+_TIME = r"(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(\s*(?:Z|UTC|GMT|[+-]\d{2}:?\d{2}))?)?"
+_ISO = re.compile(r"^\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})" + _TIME + r"\s*$", re.I)
+_NUM = re.compile(r"^\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})" + _TIME + r"\s*$", re.I)
 _SERIAL = re.compile(r"^\s*(\d{5})(?:\.0+)?\s*$")
 _EXCEL_EPOCH = date(1899, 12, 30)
 
 
-def _build(y, m, d, hh=None, mm=None):
+def _build(y, m, d, hh=None, mm=None, ss=None, tz=None):
+    """ISO date (plus HH:MM when a non-midnight time is given), or None when any field is impossible:
+    month/day by the calendar (leap years included), hour 0-23, minute 0-59, second 0-59.
+    A time-zone suffix is checked (offset up to ±14:00) but not converted: the date is the one written in the
+    report. Seconds are validated and then dropped (follow-up works in days)."""
     try:
         out = date(y, m, d).isoformat()
     except ValueError:
         return None
-    if hh is not None and (int(hh) or int(mm)):
-        out += f" {int(hh):02d}:{int(mm):02d}"
+    if hh is None:
+        return out
+    h, mi, se = int(hh), int(mm), int(ss or 0)
+    if not (0 <= h <= 23 and 0 <= mi <= 59 and 0 <= se <= 59):
+        return None
+    if tz:
+        t = tz.strip().upper()
+        if t not in ("Z", "UTC", "GMT"):
+            oh, om = int(t[1:3]), int(t[-2:])
+            if oh > 14 or om > 59:
+                return None
+    if h or mi or se:
+        out += f" {h:02d}:{mi:02d}"
     return out
 
 
@@ -43,7 +59,7 @@ def parse_date(raw, order=AUTO):
         return "", MISSING
     m = _ISO.match(s)
     if m:
-        iso = _build(int(m[1]), int(m[2]), int(m[3]), m[4], m[5])
+        iso = _build(int(m[1]), int(m[2]), int(m[3]), m[4], m[5], m[6], m[7])
         return (iso, OK) if iso else ("", INVALID)
     m = _SERIAL.match(s)
     if m and 20000 <= int(m[1]) <= 80000:          # 1954-2119: a date column exported as a number
@@ -52,6 +68,8 @@ def parse_date(raw, order=AUTO):
     if not m:
         return "", INVALID
     a, b, y = int(m[1]), int(m[2]), _year(m[3])
+    if m[4] is not None and _build(2000, 1, 1, m[4], m[5], m[6], m[7]) is None:
+        return "", INVALID                           # impossible time, whatever the date order
     if a > 12 and b > 12:
         return "", INVALID
     if a > 12 or b > 12 or a == b:
@@ -64,7 +82,7 @@ def parse_date(raw, order=AUTO):
         day, month = b, a
     else:
         return "", AMBIGUOUS
-    iso = _build(y, month, day, m[4], m[5])
+    iso = _build(y, month, day, m[4], m[5], m[6], m[7])
     return (iso, OK) if iso else ("", INVALID)
 
 

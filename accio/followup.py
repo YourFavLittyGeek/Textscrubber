@@ -29,7 +29,22 @@ STABLE_PCT_DEFAULT = 10.0
 
 
 def _norm_text(t: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (t or "").lower())
+    """Text compared for duplicates: Unicode NFKC, case-folded, whitespace collapsed, and only punctuation
+    and symbols treated as insignificant. Letters of every script (Arabic, accented French ...) and all digits
+    are kept, and a decimal point between digits is kept ("1.5 mm" differs from "15 mm"). Before 1.8.1 every
+    non-ASCII letter was deleted, so two Arabic reports could compare equal."""
+    import unicodedata
+    s = unicodedata.normalize("NFKC", t or "").casefold()
+    s = re.sub(r"(?<=\d)[.,](?=\d)", "\u2024", s)            # keep decimal separators (as one mark)
+    out = []
+    for ch in s:
+        cat = unicodedata.category(ch)
+        if ch == "\u2024" or cat[0] in "LN" or cat in ("Mn", "Mc"):
+            out.append(ch)
+        else:                      # spaces, punctuation and symbols separate words, nothing more
+            out.append(" ")
+    s = " ".join("".join(out).split())
+    return re.sub(r"(?<=\d) (?=[^\W\d_])", "", s)          # "5 mm" = "5mm"; "1 5" stays apart from "15"
 
 
 def _row_of(src: str) -> str:
@@ -44,7 +59,8 @@ CONFIRMED = ("Exact duplicate (same patient, date and text)",
              "Earlier version (same accession, same patient)",
              "Earlier version (same patient and date, text contained in a later version)",
              "Identical file")
-FLAGS = ("Same text as another report of this patient on a different date (kept: follow-up)",
+FLAGS = ("Identical file filed under different MRNs (check)",
+         "Same text as another report of this patient on a different date (kept: follow-up)",
          "Same text as another report of this patient, date missing (check)",
          "Same accession number but different MRN (check)",
          "Identical text, MRN missing (check; not removed)",
@@ -79,7 +95,10 @@ def find_duplicates(reports):
             by_hash[h].append(i)
     for members in by_hash.values():
         for i in members[1:]:
-            mark(i, "Identical file", members[0])
+            # the same bytes are the same document, but only a compatible identity confirms it: two MRNs that
+            # differ mean the file was filed under two patients, which a person must resolve
+            a, b = _pid(reports[members[0]]), _pid(reports[i])
+            mark(i, "Identical file" if a == b else "Identical file filed under different MRNs (check)", members[0])
 
     # 2. same accession number
     by_acc = defaultdict(list)
@@ -174,6 +193,7 @@ def apply_duplicates(reports, mode="mark"):
                 continue
             meta = dict(_meta(rep))
             meta[DUP_COL if status in CONFIRMED else CHECK_COL] = f"{status}: {_row_of(kept_src)}"
+            meta["Duplicate group"] = _row_of(kept_src)
             rep = (rep[0], rep[1], rep[2], meta)
         out.append(rep)
     return out, removed, dict(counts)
@@ -189,21 +209,37 @@ def _as_date(s):
         return None
 
 
-def _patients(results):
-    """{patient key: (display MRN, [results in date order])}; marked duplicates are left out."""
+def _patients(results, policy=None):
+    """{patient key: (display MRN, [results in date order])}; only reports eligible under the duplicate policy
+    (eligibility.py) take part."""
+    from .eligibility import DEFAULT_POLICY
+    policy = policy or DEFAULT_POLICY
     by = defaultdict(list)
     shown = {}
-    for n, r in enumerate(results):
-        if r.meta.get(DUP_COL):
-            continue
+    from .eligibility import eligible
+    for n, r in enumerate(eligible(results, policy)):
         raw = r.meta.get("MRN") or ""
         if not raw:
             continue
+        d = date_key(r.meta.get("Report date", ""))
+        if not d:                 # no valid date: its place in time is unknown, so it is not put in an order
+            continue
         k = norm_id(raw)
         shown.setdefault(k, raw)
-        by[k].append((date_key(r.meta.get("Report date", "")), n, r))
-    return {k: (shown[k], [r for _d, _n, r in sorted(v, key=lambda t: (t[0] == "", t[0], t[1]))])
+        by[k].append((d, n, r))
+    return {k: (shown[k], [r for _d, _n, r in sorted(v, key=lambda t: (t[0], t[1]))])
             for k, v in by.items()}
+
+
+def undated_in_followup(results, policy=None):
+    """Eligible reports of patients with an MRN that are left out of follow-up because their date is missing,
+    ambiguous or invalid: [(result, reason)]."""
+    from .eligibility import DEFAULT_POLICY, eligible
+    out = []
+    for r in eligible(results, policy or DEFAULT_POLICY):
+        if (r.meta.get("MRN") or "") and not date_key(r.meta.get("Report date", "")):
+            out.append((r, "date " + (r.meta.get("Date status") or "missing") + ": left out of follow-up order"))
+    return out
 
 
 def trend(values, tol):

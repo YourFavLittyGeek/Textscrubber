@@ -1,5 +1,7 @@
 # Product roadmap — 17 recommendations, ranked
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 Ranking = usefulness × feasibility × impact for **research screening of clinical reports**, which is
 Accio's real job. Generic text-cleaning ideas from the brief (e.g. whitespace scrubbing presets) were
 dropped because they would change reports, the opposite of what a research instrument should do.

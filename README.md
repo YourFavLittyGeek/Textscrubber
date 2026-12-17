@@ -1,4 +1,4 @@
-# Accio v1.8.0
+# Accio v1.8.1
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -11,7 +11,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 ### Recommended: one-file installer (nothing else to install)
-Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Windows installer* → *Accio-Windows* download.
+Run **`Accio-Setup-1.8.1.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
@@ -28,6 +28,16 @@ Run **`Accio-Setup-1.4.0.exe`**. You get it from the *Actions* tab → *Build Wi
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.8.1 (second-pass audit)
+- **One rule set for which reports count.** Patient counts, follow-up, the Study summary, the review sample, label matching, weighted validation and learned weights all use the same *duplicate policy* (Options…): *Exclude confirmed* (default), *Exclude confirmed + suspected*, or *Include all*. Excluded reports stay in Results; an **Exclusions** sheet lists each one with its reason, the report it duplicates, the policy and the time.
+- **Patient endpoints named.** *Patient classification* is the highest class across the patient's eligible reports (ever-positive screening); the Patients sheet now also gives the *earliest* and *latest* dated report's class, which answer different questions.
+- **Duplicate text compared safely in every language.** Arabic, accented and other non-English letters, and decimal points, are kept when comparing texts (earlier versions deleted every non-ASCII letter). An identical file filed under two different MRNs is flagged, not removed.
+- **Partially extracted PDFs are never a negative.** A PDF with unreadable pages (damaged, scanned or blank pages are listed by number) that shows no finding on its readable pages goes to *Not analysed*, not Unlikely. One with a finding stays, with a note, but is left out of research analyses. Command line: `--include-partial` to override (recorded in Run info). OCR is not built in.
+- **Times are checked.** 2026-03-04 99:99, 12:75, second 60 and offsets beyond ±14:00 are invalid; time zones are accepted but not converted. Reports with a missing, ambiguous or invalid date are left out of the follow-up order and listed.
+- **How were the labelled cases chosen?** The labels dialog asks (Accio review sample, external probability sample, consecutive cohort, expert-reviewed cohort, convenience sample, unknown). Cohort-weighted estimates are given **only** for Accio's own review sample; otherwise the figures describe the labelled cases only. The review sample's key file now has a *Sampling design* sheet (unit, strata, eligible and sampled counts, inclusion probabilities, weights, seed, date, policy).
+- Labels: IDs are matched ignoring leading zeros; an ID labelled both yes and no is left out.
+- CI also runs for pull requests to `main` and to the development branch, uploads test results, and checks that the version numbers agree.
 
 ## What's new in v1.8 (audit release)
 - **Patients are never merged by accident.** A report without an MRN is its own patient: it is never grouped, de-duplicated or followed up with another report. Its rows show *(no MRN)*.

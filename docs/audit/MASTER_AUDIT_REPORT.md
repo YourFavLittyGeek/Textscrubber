@@ -1,5 +1,7 @@
 # Accio — Master audit report (v1.3 → v1.4)
 
+> **Historical document.** Written for an earlier version (see the title); its findings are kept as they were. For the current state see `docs/audit/AUDIT_REBUILD_1.8.md` and `docs/audit/SECOND_PASS_1.8.1.md`.
+
 Branch `accio-v1.4-engineering`, based on `caeb777` (v1.3). Every file under `accio/`, `tests/`, the
 profiles, batch files, installer and CI workflow was read. Each claim below links to a test or a
 measurement in this folder.

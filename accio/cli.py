@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 
 from .engine import Profile, analyze, analyze_many
-from .pipeline import prepare_reports
+from .pipeline import guard_incomplete, prepare_reports
 from .export import export
 from .research import sha256_file
 
@@ -27,6 +27,12 @@ def main():
     ap.add_argument("--exam-contains", help="comma-separated words; keep reports whose exam name has any")
     ap.add_argument("--duplicates", choices=["mark", "remove", "keep"], default="mark",
                     help="mark (default) keeps every report and labels duplicates; remove moves confirmed ones out")
+    ap.add_argument("--research-policy", default="exclude_confirmed",
+                    choices=["exclude_confirmed", "exclude_confirmed_and_suspected", "include_all"],
+                    help="which duplicates are left out of patient counts, follow-up and validation")
+    ap.add_argument("--include-partial", action="store_true",
+                    help="classify partially extracted PDFs on their readable pages (default: a partial document "
+                         "with no finding is listed as not analysed, never as Unlikely)")
     ap.add_argument("--date-order", choices=["auto", "day-first", "month-first"], default="auto",
                     help="how to read dates like 04/03/2026 (auto: from the column; ambiguous ones are flagged)")
     ap.add_argument("--no-followup", action="store_true", help="skip the follow-up-over-time sheets")
@@ -60,11 +66,15 @@ def main():
         for r, rep in zip(results, reports):
             x = analyze(rep[2], xp)
             r.others[xp.name] = {"class": x.classification, "score": x.score}
+    results, inc_info = guard_incomplete(results, prep.problems, a.include_partial)
+    prep.info.update(inc_info)
+    flow["unreadable"] = len(prep.problems)
     run_info = {"Input": str(src), "Input type": "folder of files" if src.is_dir() else "spreadsheet",
                 "Input SHA-256": sha256_file(src), "Sheet": a.sheet or "", "Run from": "command line",
                 "Column mapping": "" if src.is_dir() else
                 f"Report text = {a.text_col}, MRN = {a.id_col}, Accession = {a.accession_col}, Date = {a.date_col}"}
     run_info.update(prep.info)
+    run_info["Duplicate policy (research analyses)"] = a.research_policy
     export(results, prof, a.output, include_text=not a.no_text, run_info=run_info, removed=removed, flow=flow,
            problems=prep.problems,
            deid=a.deid, pseudonymize=a.pseudonymize, stable_pct=a.stable_pct, followup=not a.no_followup)

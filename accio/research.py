@@ -41,14 +41,15 @@ def sha256_profile(profile) -> str:
 # Patient-level roll-up
 # --------------------------------------------------------------------------- #
 from .dates import date_key  # noqa: E402  (re-exported: one date reader for the whole app)
+from .eligibility import DEFAULT_POLICY, EARLIEST, HIGHEST, LATEST, eligible, representative  # noqa: E402
 
 
-def patient_rollup(results):
-    """One row per patient (MRN): highest class across all their reports."""
+def patient_rollup(results, policy=DEFAULT_POLICY, include_incomplete=False):
+    """One row per patient (MRN) over the reports eligible under the duplicate policy (eligibility.py).
+    "Patient classification" = highest class across those reports (ever-positive screening); the latest and
+    earliest reports' classes are given beside it because they answer different questions."""
     by, shown = defaultdict(list), {}
-    for r in results:
-        if r.meta.get("Duplicate"):          # marked duplicate reports are not counted twice
-            continue
+    for r in eligible(results, policy, include_incomplete):
         raw = r.meta.get("MRN") or NO_MRN + (r.source or r.report_id)
         k = patient_key(r)                       # "001234", "1234" and " 1234 " are one patient
         shown.setdefault(k, raw)
@@ -56,7 +57,8 @@ def patient_rollup(results):
     rows = []
     for k, rs in by.items():
         mrn = shown[k]
-        best = max(rs, key=lambda r: (RANK[r.classification], r.score))
+        best = representative(rs, HIGHEST)
+        last, first = representative(rs, LATEST), representative(rs, EARLIEST)
         dated = sorted(rs, key=lambda r: date_key(r.meta.get("Report date", "")))
         first_pos = next((r for r in dated if r.classification == "Likely"), None)
         first_any = next((r for r in dated if r.classification != "Unlikely"), None)
@@ -65,6 +67,8 @@ def patient_rollup(results):
             "Likely reports": sum(r.classification == "Likely" for r in rs),
             "Possible reports": sum(r.classification == "Possible" for r in rs),
             "Patient classification": best.classification, "Max score": best.score,
+            "Earliest report class": first.classification if first else "(no readable date)",
+            "Latest report class": last.classification if last else "(no readable date)",
             "First Likely date": first_pos.meta.get("Report date", "") if first_pos else "",
             "First Likely accession": first_pos.meta.get("Accession", "") if first_pos else "",
             "First Likely/Possible date": first_any.meta.get("Report date", "") if first_any else "",
@@ -136,32 +140,88 @@ def norm_id(v) -> str:
     return s.lstrip("0") or s if s.isdigit() else s.upper()
 
 
-def match_labels(results, labels, key):
+def match_labels(results, labels, key, policy=DEFAULT_POLICY):
     """labels: {key_value: bool}. key: 'MRN' or 'Accession'. Returns list of (result, truth).
 
     With key 'MRN' a label describes the PATIENT, so each patient is counted once, using their
     highest-ranked report. (Earlier versions gave every report of the patient the patient's label: a
     CAA-ri patient with four earlier normal scans counted as four false negatives.)"""
     lab = {norm_id(k): v for k, v in labels.items()}
+    results = eligible(results, policy)
     if key == "MRN":
-        best = {}
+        by = defaultdict(list)
         for r in results:
-            k = patient_key(r)
-            if k in lab and (k not in best or (RANK[r.classification], r.score) >
-                             (RANK[best[k].classification], best[k].score)):
-                best[k] = r
-        return [(r, lab[k]) for k, r in best.items()]
-    out = []
+            if patient_key(r) in lab:
+                by[patient_key(r)].append(r)
+        return [(representative(rs, HIGHEST), lab[k]) for k, rs in by.items()]
+    out, seen = [], set()
     for r in results:
         k = norm_id(r.meta.get(key))
-        if k and k in lab:
+        if k and k in lab and k not in seen:     # one row per label: a label is never counted twice
+            seen.add(k)
             out.append((r, lab[k]))
     return out
 
 
-def validate(results, labels, key):
-    """Validation at two operating points plus a score-cut-off table and error list."""
-    matched = match_labels(results, labels, key)
+# How the labelled cases were chosen. Only a sample whose inclusion probabilities are known (Accio's own
+# stratified review sample, drawn from this same run and policy) can be re-weighted to the cohort.
+DESIGN_ACCIO = "Accio stratified review sample (this run)"
+DESIGNS = (DESIGN_ACCIO, "External probability sample", "Consecutive cohort", "Expert-reviewed cohort",
+           "Convenience sample", "Unknown")
+
+
+def collect_labels(pairs):
+    """pairs: (id, raw label). Returns (labels, info): ids normalised (norm_id); an id labelled both positive
+    and negative is left out (never guessed); unrecognised / indeterminate labels are counted, never negative."""
+    labels, conflict, unknown, repeated = {}, set(), 0, 0
+    for k, raw in pairs:
+        k = norm_id(k)
+        if not k or raw is None or str(raw).strip() == "":
+            continue
+        v = parse_label(raw)
+        if v is None:
+            unknown += 1
+            continue
+        if k in labels:
+            repeated += 1
+            if labels[k] != v:
+                conflict.add(k)
+        labels[k] = v
+    for k in conflict:
+        labels.pop(k)
+    return labels, {"unrecognised": unknown, "conflicting": len(conflict), "repeated": repeated}
+
+
+def sampling_design(results, sample, per_class, seed, unit, policy=DEFAULT_POLICY):
+    """Provenance of a review sample: unit, strata, eligible and sampled counts, inclusion probabilities."""
+    from datetime import datetime
+    from .eligibility import POLICY_TEXT
+    elig = eligible(results, policy)
+    if unit == "patient":
+        by = defaultdict(list)
+        for r in elig:
+            by[patient_key(r)].append(r)
+        pool = [representative(rs, HIGHEST).classification for rs in by.values()]
+    else:
+        pool = [r.classification for r in elig]
+    rows = []
+    for c in RANK:
+        n_el = sum(1 for x in pool if x == c)
+        n_s = sum(1 for r in sample if r.classification == c)
+        rows.append({"Stratum (Accio class)": c, "Eligible": n_el, "Requested": (per_class or {}).get(c, 0),
+                     "Sampled": n_s, "Inclusion probability": (n_s / n_el) if n_el else None,
+                     "Sampling weight": (n_el / n_s) if n_s else None})
+    return {"Sampling method": "stratified simple random sample without replacement, by Accio class",
+            "Sampling unit": "patient (highest-ranked eligible report)" if unit == "patient" else "report",
+            "Random seed": seed, "Sampled on": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "Duplicate policy": f"{policy} ({POLICY_TEXT[policy]})",
+            "Eligibility": "analysed reports; incomplete extractions excluded", "strata": rows}
+
+
+def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown"):
+    """Validation at two operating points plus a score-cut-off table and error list. Cohort-weighted
+    estimates are computed only when design is DESIGN_ACCIO (known inclusion probabilities)."""
+    matched = match_labels(results, labels, key, policy)
     strict = metrics([(r.classification == "Likely", t) for r, t in matched])
     lenient = metrics([(r.classification != "Unlikely", t) for r, t in matched])
     cuts = sorted({0.0} | {float(r.score) for r, _ in matched})
@@ -175,7 +235,12 @@ def validate(results, labels, key):
               if (r.classification == "Likely") != t or (r.classification != "Unlikely") != t]
     out = {"matched": len(matched), "labels": len(labels), "strict": strict, "lenient": lenient,
            "curve": curve, "errors": errors, "key": key}
-    out.update(sampling_weighted(results, matched, key))
+    out["design"], out["policy"] = design, policy
+    if design == DESIGN_ACCIO:
+        out.update(sampling_weighted(results, matched, key, policy=policy))
+    else:
+        out["weighted_note"] = (f"Sampling design: {design}. Inclusion probabilities are not known, so no "
+                                "cohort-weighted estimate is given; the figures describe the labelled cases only.")
     out["unit"] = "patients (highest-ranked report)" if key == "MRN" else "reports"
     out["warnings"] = small_n_warnings(strict, "Likely-only") + small_n_warnings(lenient, "Likely+Possible")
     if len(matched) < len(labels):
@@ -186,18 +251,17 @@ def validate(results, labels, key):
 # --------------------------------------------------------------------------- #
 # Correction for the stratified review sample
 # --------------------------------------------------------------------------- #
-def cohort_counts(results, key):
+def cohort_counts(results, key, policy=DEFAULT_POLICY):
     """Size of each Accio class in the whole run, in the same unit as the labels
     (patients when matching by MRN — their highest-ranked report — otherwise reports)."""
+    results = eligible(results, policy)
     if key == "MRN":
-        best = {}
+        by = defaultdict(list)
         for r in results:
-            k = patient_key(r)
-            if k not in best or RANK[r.classification] > RANK[best[k]]:
-                best[k] = r.classification
-        classes = best.values()
+            by[patient_key(r)].append(r)
+        classes = [representative(rs, HIGHEST).classification for rs in by.values()]
     else:
-        classes = (r.classification for r in results)
+        classes = [r.classification for r in results]
     n = {c: 0 for c in RANK}
     for c in classes:
         n[c] += 1
@@ -233,7 +297,7 @@ def _weighted_table(rows, positive):
     return out
 
 
-def sampling_weighted(results, matched, key, reps=1000, seed=2026):
+def sampling_weighted(results, matched, key, reps=1000, seed=2026, policy=DEFAULT_POLICY):
     """Inverse-probability weighting for a sample stratified by Accio's class.
 
     Each labelled case stands for N_class / n_class cases of the whole cohort (e.g. one sampled Unlikely
@@ -241,7 +305,7 @@ def sampling_weighted(results, matched, key, reps=1000, seed=2026):
     makes sensitivity, PPV and NPV look different from the cohort. 95 % CIs: stratified bootstrap
     (resampling within each class, fixed seed). Returns {} when a class present in the cohort has no
     labelled case — the cohort value cannot be estimated then."""
-    N = cohort_counts(results, key)
+    N = cohort_counts(results, key, policy)
     by = {c: [t for r, t in matched if r.classification == c] for c in RANK}
     missing = [c for c in RANK if N[c] and not by[c]]
     info = {"cohort": N, "sampled": {c: len(by[c]) for c in RANK}}
@@ -275,7 +339,7 @@ def sampling_weighted(results, matched, key, reps=1000, seed=2026):
 # --------------------------------------------------------------------------- #
 # Review sample
 # --------------------------------------------------------------------------- #
-def review_sample(results, per_class=None, seed=2026, unit="patient"):
+def review_sample(results, per_class=None, seed=2026, unit="patient", policy=DEFAULT_POLICY):
     """Stratified random sample for manual review (default 50 Likely, 50 Possible, 100 Unlikely).
 
     unit "patient" (default): each patient is one sampling unit, represented by their highest-ranked report
@@ -285,13 +349,12 @@ def review_sample(results, per_class=None, seed=2026, unit="patient"):
     counts as its own patient. unit "report": every report is a unit; use it with accession-level labels."""
     per_class = per_class or {"Likely": 50, "Possible": 50, "Unlikely": 100}
     rng = random.Random(seed)
+    results = eligible(results, policy)
     if unit == "patient":
-        best = {}
+        by = defaultdict(list)
         for r in results:
-            k = patient_key(r)
-            if k not in best or (RANK[r.classification], r.score) > (RANK[best[k].classification], best[k].score):
-                best[k] = r
-        units = list(best.values())
+            by[patient_key(r)].append(r)
+        units = [representative(rs, HIGHEST) for rs in by.values()]
     elif unit == "report":
         units = list(results)
     else:
@@ -333,14 +396,14 @@ def kappa(a, b):
     return (po - pe) / (1 - pe) if pe != 1 else float("nan")
 
 
-def inter_rater(results, labels1, labels2, key):
+def inter_rater(results, labels1, labels2, key, policy=DEFAULT_POLICY):
     """Reviewer 1 vs reviewer 2, and Accio vs each, on the reports both reviewers labelled."""
     labels1 = {norm_id(k): v for k, v in labels1.items()}
     labels2 = {norm_id(k): v for k, v in labels2.items()}
     common = [k for k in labels1 if k in labels2]
     # same rule as validate(): one row per patient (best report) or per accession
     by_key = {(patient_key(r) if key == "MRN" else norm_id(r.meta.get(key))): r
-              for r, _t in match_labels(results, {k: True for k in common}, key)}
+              for r, _t in match_labels(results, {k: True for k in common}, key, policy)}
     common_r = [k for k in common if k in by_key]
     r1 = [labels1[k] for k in common_r]
     r2 = [labels2[k] for k in common_r]
@@ -440,9 +503,11 @@ def grouped_cv(X, y, groups, profile, k=5, seed=2026):
             "PPV": m["PPV"][0], "Sensitivity CI": m["Sensitivity"][1:], "Specificity CI": m["Specificity"][1:]}
 
 
-def learn_weights(results, labels, key, profile):
-    """Fit concept weights on labelled reports; return a suggested profile dict and a summary."""
-    matched = match_labels(results, labels, key)
+def learn_weights(results, labels, key, profile, policy=DEFAULT_POLICY):
+    """Fit concept weights on labelled reports; return a suggested profile dict and a summary.
+    summary["cv"] is the patient-grouped out-of-fold estimate; the final weights are fitted on all labels and
+    their in-sample fit is NOT a validation."""
+    matched = match_labels(results, labels, key, policy)
     names = [c.name for c in profile.concepts]
     X = [_features(r, names) for r, _ in matched]
     y = [1 if t else 0 for _, t in matched]

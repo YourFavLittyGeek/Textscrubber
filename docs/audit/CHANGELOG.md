@@ -1,6 +1,14 @@
 # Changelog
 
-## 1.8.0 — audit, repair and validation (release candidate, 2026-12-17)
+## 1.8.1 — second-pass audit (release candidate, not released; 2026-12-17)
+* Shared eligibility policy (`accio/eligibility.py`) used by patient roll-up, follow-up, Study summary, cohort counts, review sample, label matching, weighted validation, inter-rater agreement and learned weights; Exclusions sheet with provenance; earliest/latest report class beside the highest.
+* Unicode-safe duplicate text comparison; identical file under different MRNs is a flag.
+* Partial PDF extraction: page-level status, never a definitive negative, excluded from research analyses by default.
+* Strict time validation (hour, minute, second, time-zone offset); undated reports out of follow-up order.
+* Sampling design recorded with the review sample; declared design for labels; weighted estimates only for Accio's own sample; label conflicts left out.
+* CI on pull requests, version check, test-result upload. Historical reports marked as historical.
+
+## 1.8.0 — audit, repair and validation (branch commit, not released; 2026-12-17)
 * Data integrity: missing MRN never merges patients; duplicates marked by default with confirmed/flag rules; explicit date format with ambiguous/invalid statuses; unreadable documents listed as not analysed.
 * NLP context: other-person scope, "cannot exclude" scope, unambiguous fuzzy matching, nested terms kept as evidence (0 points).
 * Statistics: patient-level review sample, small-n warnings, patient-grouped cross-validation for learned weights.
