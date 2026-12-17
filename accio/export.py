@@ -574,8 +574,18 @@ def review_protocol(profile=None, policy="", period=("", ""), unit="patient"):
     return rows
 
 
+def key_path_for(path):
+    """The key file saved with a reviewer workbook."""
+    p = Path(path)
+    return p.with_name(p.stem + " - Accio key (do not share).xlsx")
+
+
+class ReviewExportIncomplete(ReviewExportError):
+    """Publishing failed AND could not be fully rolled back; the message lists what is on disk and what to do."""
+
+
 def export_review(sample, path, design=None, results=None, policy=None, *, profile=None, pseudonymous=True,
-                  deid=False):
+                  deid=False, overwrite=False):
     """Blinded review workbook plus a separate key file. Nothing from Accio's answer is written to the workbook.
 
     Patient-level samples (1.8.4) list EVERY eligible report of each sampled patient and take one patient-level
@@ -595,6 +605,11 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
                            patient_key, review_id)
     if not design:
         raise ReviewExportError("A review workbook needs the sampling design (sampling_design()).")
+    dest_wb, dest_key = Path(path), key_path_for(path)
+    existing = [x for x in (dest_wb, dest_key) if x.exists()]
+    if existing and not overwrite:
+        raise ReviewExportError("Not overwritten without permission: " + ", ".join(f"“{x.name}”" for x in existing)
+                                + " already exist(s). Choose another name, or allow replacing both files.")
     design = copy.deepcopy(design)                 # never change the caller's design object
     unit = design.get("Unit")
     if unit not in ("patient", "report"):
@@ -734,12 +749,8 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         "Read every report of the patient on the Reports sheet, then give ONE label per patient on the Patient "
         "labels sheet (1, 0 or I)." if grouped is not None else "Give one label per report (1, 0 or I).")
         + " Do not change Review IDs."])
-    wb.save(path)
     # Accio's answers and the identity crosswalk go to a SEPARATE file: a hidden sheet in the reviewer's
     # workbook can be un-hidden with one right-click, which would unblind the reviewer.
-    from pathlib import Path
-    p = Path(path)
-    key_path = p.with_name(p.stem + " - Accio key (do not share).xlsx")
     kb = Workbook()
     key = kb.active
     key.title = "Accio key"
@@ -768,8 +779,122 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     _append(ds, [])
     for rid in design.get("sampled", []):
         _append(ds, ["Sampled review ID", rid])
-    kb.save(key_path)
-    return path, key_path
+    expect = {"Design ID": design["Design ID"], "Cohort fingerprint": design.get("Cohort fingerprint"),
+              MAPPING_DIGEST: design[MAPPING_DIGEST], "units": len(sample)}
+    return _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite)
+
+
+def _check_review_pair(wb_path, key_path, expect):
+    """Re-read both written files and prove they are one pair: same Design ID, cohort fingerprint, mapping digest
+    (recomputed from the key's crosswalk) and number of review units. Raises ReviewExportError otherwise."""
+    from openpyxl import load_workbook
+    from .research import MAPPING_DIGEST, mapping_digest, read_design
+    try:
+        wb = load_workbook(wb_path, read_only=True)
+        about = {r[0]: r[1] for r in wb["About"].iter_rows(values_only=True) if r and r[0]}
+        first = wb[wb.sheetnames[0]]
+        n_wb = sum(1 for r in first.iter_rows(min_row=2, values_only=True) if r and r[1])
+        wb.close()
+        d = read_design(key_path)
+        kb = load_workbook(key_path, read_only=True)
+        n_key = sum(1 for r in kb["Accio key"].iter_rows(min_row=2, values_only=True) if r and r[0] is not None)
+        kb.close()
+    except ReviewExportError:
+        raise
+    except Exception as e:        # noqa: BLE001 - any unreadable file fails the check
+        raise ReviewExportError(f"The written files could not be read back for checking ({type(e).__name__}).")
+    problems = []
+    if str(about.get("Design ID")) != expect["Design ID"] or d.get("Design ID") != expect["Design ID"]:
+        problems.append("Design ID")
+    if d.get("Cohort fingerprint") != expect["Cohort fingerprint"]:
+        problems.append("cohort fingerprint")
+    if (str(about.get(MAPPING_DIGEST)) != expect[MAPPING_DIGEST] or d.get(MAPPING_DIGEST) != expect[MAPPING_DIGEST]
+            or mapping_digest(d.get("Design ID"), d.get("Cohort fingerprint"), d.get("Unit"),
+                              d.get("crosswalk_rows", [])) != expect[MAPPING_DIGEST]):
+        problems.append("mapping digest")
+    if not (n_wb == n_key == expect["units"]):
+        problems.append(f"review-unit count (workbook {n_wb}, key {n_key}, sample {expect['units']})")
+    if problems:
+        raise ReviewExportError("The written workbook and key file did not check out as one pair ("
+                                + ", ".join(problems) + "); nothing was published.")
+
+
+def _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite):
+    """Write both files to a private temporary folder next to the destination, check them as a pair, then
+    publish them with os.replace (atomic per file on the same volume). Two files cannot be published in one
+    atomic step on ordinary file systems: if publishing the second file fails, the first is rolled back and any
+    file it replaced is restored; existing files are moved aside (not deleted) until both are in place.
+    If even the rollback fails, ReviewExportIncomplete names every file involved and what to do."""
+    import shutil
+    import tempfile
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix=".accio-export-", dir=dest_wb.parent))
+    except OSError as e:
+        raise ReviewExportError(f"Cannot write in “{dest_wb.parent}” ({type(e).__name__}: {e}); nothing was "
+                                "written.") from e
+    keep_tmp = False
+    try:
+        t_wb, t_key = tmp / "review.xlsx", tmp / "key.xlsx"
+        try:
+            wb.save(t_wb)
+            kb.save(t_key)
+        except OSError as e:
+            raise ReviewExportError(f"Writing the files failed ({type(e).__name__}: {e}); nothing was published "
+                                    "and existing files were not touched.") from e
+        _check_review_pair(t_wb, t_key, expect)
+        try:
+            _publish_pair([(t_wb, dest_wb), (t_key, dest_key)], tmp, overwrite)
+        except ReviewExportIncomplete:
+            keep_tmp = True                   # it may hold the user's previous files: never delete it
+            raise
+    finally:
+        if not keep_tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return dest_wb, dest_key
+
+
+def _publish_pair(pairs, tmp, overwrite):
+    import os
+    done = []                                  # (destination, backup of what it replaced or None)
+    try:
+        for src, dest in pairs:
+            backup = None
+            if dest.exists():
+                if not overwrite:
+                    raise ReviewExportError(f"“{dest.name}” appeared while exporting; nothing was published.")
+                backup = tmp / ("previous-" + dest.name)
+                os.replace(dest, backup)        # moved aside, restored on failure
+            done.append((dest, backup))
+            os.replace(src, dest)
+    except BaseException as e:
+        # every destination in `done` either does not exist or holds OUR new file (an existing file was moved
+        # aside first), so removing it never deletes the user's data; then the previous version is put back
+        failed = []
+        for dest, backup in reversed(done):
+            try:
+                if dest.exists():
+                    os.remove(dest)
+                if backup is not None:
+                    os.replace(backup, dest)
+            except OSError:
+                failed.append((dest, backup))
+        if failed:
+            kept = Path(tmp.parent) / (tmp.name.lstrip(".") + "-recovery")
+            try:
+                os.replace(tmp, kept)
+            except OSError:
+                kept = tmp
+            raise ReviewExportIncomplete(
+                "Export failed and could not be fully undone. Do NOT give either file to a reviewer. Affected: "
+                + "; ".join(f"“{d.name}”" + (f" (your previous version is in “{kept.name}”)" if b else "")
+                            for d, b in failed)
+                + ". Delete the new review workbook and key, restore any previous version from that folder, and "
+                  "export again.") from e
+        if isinstance(e, ReviewExportError) or not isinstance(e, Exception):
+            raise
+        raise ReviewExportError(f"Publishing the files failed ({type(e).__name__}: {e}); nothing was changed "
+                                "(any previous files were restored).") from e
+
 
 
 def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, deid, stable_pct, policy=None):

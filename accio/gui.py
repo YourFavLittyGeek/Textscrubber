@@ -18,7 +18,8 @@ import customtkinter as ctk
 
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
-from .export import ReviewExportError, export, export_review, export_validation
+from .export import (ReviewExportError, ReviewExportIncomplete, export, export_review, export_validation,
+                     key_path_for)
 from .pipeline import guard_incomplete, prepare_reports
 from .research import (DESIGNS, collect_labels, inter_rater, label_column_problem, learn_weights, parse_label,
                        review_sample, sampling_design,
@@ -1807,11 +1808,21 @@ class AccioApp(ctk.CTk):
         unit, per = ("patient" if has_mrn else "report"), {"Likely": 50, "Possible": 50, "Unlikely": 100}
         sample = review_sample(self.results, per, unit=unit, policy=self._policy())
         design = sampling_design(self.results, sample, per, 2026, unit, self._policy())
+        existing = [x.name for x in (Path(p), key_path_for(p)) if x.exists()]
+        if existing and not messagebox.askyesno(
+                APP_NAME, "These files already exist:\n\n• " + "\n• ".join(existing) + "\n\nReplace BOTH? An "
+                "existing key file is the only link between review codes and patients for any workbook already sent "
+                "to a reviewer; once replaced, those labels can no longer be matched.\n\nChoose No to keep them "
+                "and pick another name."):
+            return
         try:
             _p, key_path = export_review(sample, p, design, self.results, self._policy(),
-                                         profile=self.current_profile(), deid=run_options().get("deid", False))
+                                         profile=self.current_profile(), deid=run_options().get("deid", False),
+                                         overwrite=bool(existing))
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
+        except ReviewExportIncomplete as e:    # files may be on disk in an unsafe state: say exactly what to do
+            return messagebox.showerror(APP_NAME, f"The review sample export did NOT complete.\n\n{e}")
         except ReviewExportError as e:        # refused on purpose: nothing was written, nothing to open
             return messagebox.showerror(APP_NAME, "The review sample was NOT created (no file was written).\n\n"
                                         f"Reason: {e}\n\nRun the analysis again (Analyze page), check the "
