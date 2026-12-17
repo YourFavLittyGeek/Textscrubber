@@ -117,3 +117,12 @@ GUI smoke test (Xvfb, python3.12; message boxes stubbed):
 * Indeterminate labels lead to withheld weights. A non-response or indeterminate sensitivity analysis is left to the analyst (the explicit `NONRESPONSE_ADJUSTED` method exists).
 * The protocol is not condition-specific, and there is no adjudication of reviewer disagreement.
 * None of this establishes clinical accuracy.
+
+---
+
+## Correction (2026-12-17, after the independent audit)
+Two statements above were **incorrect** for 1.8.5:
+* "Shows the refusal reason when an export is refused" (section 1);
+* "The GUI shows the refusal message instead of crashing" (section 5).
+
+In 1.8.5 the GUI caught only `PermissionError`. A `ReviewExportError` was not shown to the user; it was written to the log (finding M1 of INDEPENDENT_AUDIT_1.8.5.md). This is corrected in 1.8.6; see CORRECTIVE_AUDIT_1.8.6.md. The rest of this report is left as it was written.

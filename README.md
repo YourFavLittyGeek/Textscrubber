@@ -1,4 +1,4 @@
-# Accio v1.8.5
+# Accio v1.8.6
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -11,7 +11,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 ### Recommended: one-file installer (nothing else to install)
-Run **`Accio-Setup-1.8.5.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
+Run **`Accio-Setup-1.8.6.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
@@ -28,6 +28,11 @@ Run **`Accio-Setup-1.8.5.exe`**. There is no published release yet: the installe
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.8.6
+* **Key file must match the workbook.** Labels with review codes are loaded only together with the key file that was saved with that workbook. They are checked with a mapping digest stored in both files. A key file that is wrong, edited or incomplete is refused, and nothing changes.
+* **Export refusals are shown.** If a review sample cannot be created, Accio says why and what to do, and does not report success.
+* **Exact sample only.** A review workbook is created only for the exact sample of an unchanged sampling design, with each patient once.
 
 ## What's new in v1.8.5
 * **Review protocol.** The reviewer workbook has a *Protocol* sheet. It covers the target condition, what counts as positive, negative and indeterminate, an earlier positive followed by a later negative, conflicting reports, and documented versus confirmed findings. It also says that the label is a conclusion drawn from the reports, not an independent diagnosis.

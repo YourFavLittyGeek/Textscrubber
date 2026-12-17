@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.8.6 — targeted integrity corrections (release candidate, not released; 2026-12-17)
+Fixes exactly three findings of docs/audit/INDEPENDENT_AUDIT_1.8.5.md. Corrective report: docs/audit/CORRECTIVE_AUDIT_1.8.6.md.
+* **H1.** Key file and reviewer workbook must belong together.
+  * A SHA-256 "Mapping digest" over the Design ID, cohort fingerprint, unit and code→ID mapping is written to both files.
+  * `translate_verified` refuses the import (KeyMismatchError), translating nothing, when:
+    * either file has missing or edited provenance;
+    * the key is from another design or cohort;
+    * the digests differ;
+    * the workbook has duplicate, unknown or missing review IDs;
+    * a label is for a non-code ID.
+  * In the GUI a coded workbook needs its key. A refused import changes no labels or results and saves nothing.
+  * The digest is unkeyed. It detects accidental mismatch, not deliberate tampering of both files.
+* **M1.** The GUI catches ReviewExportError and shows the reason and what to do. There is no success message and nothing is opened. Other exceptions still reach the log.
+* **M2.** `sampling_design` stores a "Design digest". `export_review` refuses:
+  * a design changed after sampling (ID, unit, policy, strata, sampled list);
+  * a sample that is not exactly the design's units;
+  * duplicate units or reports.
+
+  It no longer mutates the caller's design.
+* `translate_labels` is kept only for compatibility. It is marked unverified and is no longer used by the GUI.
+* Workbooks and keys exported by the 1.8.5 release candidate (codes, no mapping digest) are refused; re-export them. Legacy MRN-based (1.8.4) pairs still load.
+
 ## 1.8.5 — reference-standard protocol, privacy and export safeguards (release candidate, not released; 2026-12-17)
 * Reviewer workbook: Protocol sheet (review_protocol); label columns accept 1 / 0 / I.
 * research.collect_labels counts indeterminate labels separately (never negative); `"8": "indeterminate"` is now indeterminate, not unrecognised.
@@ -14,7 +36,7 @@
   * a sampled report is not in the eligible cohort.
 
   Report-level export is unchanged.
-* GUI: passes profile and de-identification option, translates codes on Load labels, shows indeterminate count, explains refusals.
+* GUI: passes profile and de-identification option, translates codes on Load labels, shows indeterminate count, explains refusals. **[Correction 2026-12-17: this was not true in 1.8.5 — the GUI did not catch ReviewExportError (audit finding M1). Fixed in 1.8.6.]**
 * Not changed: classification, scoring, thresholds, rules, extraction, duplicate detection, highest-class endpoint, 1.8.3 weighting, 1.8.4 grouping.
 
 ## 1.8.4 — longitudinal patient-level reference standard (release candidate, not released; 2026-12-17)

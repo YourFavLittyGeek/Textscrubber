@@ -1,0 +1,11 @@
+showinfo ('Accio v1.8', "Review sample of 20 patients (all their eligible reports grouped for one patient-level label) saved.\n\nAccio's own answers were saved separately to\n“rev - Accio key (do not share).xlsx” — keep that file away from the reviewer.\n\nThe reviewer sees review codes (RV-00
+sheets: ['Patient labels', 'Reports', 'Protocol', 'About'] | reports rows: 20
+ids: ['RV-0001', 'RV-0002', 'RV-0003'] headers: ['Review #', 'Review ID', 'Reports to review', 'First valid report date', 'Last valid report date', 'Reports without a valid date', 'Patient-level reference label (1 = positive, 0 = negative, I = indeterminate)', 'Reviewer notes']
+dialog key: Review ID | design: Accio stratified review sample (this run) | id: 83DD34D83E85 | 19 labels · 10 positive · 9 negative · 1 indeterminate (not counted as negative)
+label col: Patient-level reference label (1 = positive, 0 = negative, I = indeterminate)
+annotation: Not usable: this is the optional per-report annotation column; use the patient-level reference label on the 'Patient labels' sheet.
+back: Patient-level reference label (1 = positive, 0 = negative, I = indeterminate) Review ID
+design: Accio stratified review sample (this run) — verified (design 83DD34D83E85) | weighted: False | unit: patient | weights: None | matched: 19 | unit: patients (stratum = class of the highest-ranked eligible report; reference = the expert's patient-level label; a report without MRN is its own 
+showinfo ('Accio v1.8', "Review sample of 20 patients (all their eligible reports grouped for one patient-level label) saved.\n\nAccio's own answers were saved separately to\n“other - Accio key (do not share).xlsx” — keep that file away from the reviewer.\n\nThe reviewer sees review codes (RV-
+showerror ('Accio v1.8', 'The labels were NOT loaded; nothing was changed.\n\nThe reviewer workbook belongs to design 83DD34D83E85 but the key file to design 46AEE7C7EC47. Choose the key file that was saved with this workbook.')
+wrong key -> unchanged: True
