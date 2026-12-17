@@ -164,7 +164,8 @@ def test_gui_asks_before_replacing_and_keeps_files_on_no(tmp_path, monkeypatch):
     w, k = tmp_path / "rev.xlsx", key_path_for(tmp_path / "rev.xlsx")
     k.write_bytes(b"key for a workbook already sent out")
     monkeypatch.setattr(g.filedialog, "asksaveasfilename", lambda **kw: str(w))
-    monkeypatch.setattr(g.messagebox, "askyesno", lambda *a, **kw: msgs.append(("ask", a[1])) or False)
+    monkeypatch.setattr(g.messagebox, "askyesno",            # yes to the privacy review, NO to replacing
+                        lambda *a, **kw: "Privacy review" in a[1] or msgs.append(("ask", a[1])) or False)
     app.make_review_sample()
     assert [m[0] for m in msgs] == ["ask"] and k.read_bytes() == b"key for a workbook already sent out"
     assert not w.exists()

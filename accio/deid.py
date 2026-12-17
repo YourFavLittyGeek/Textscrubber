@@ -15,6 +15,16 @@ _NAME = r"[A-Z][a-zA-Z'\-]+(?:\s+[A-Z][a-zA-Z'\-]+){0,2}"
 RULES = [
     ("[EMAIL]", re.compile(r"\b[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+\b")),
     ("[URL]", re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.I)),
+    ("[DOB]", re.compile(r"(?i:\b(?:d\.?o\.?b\.?|date of birth|born(?: on)?)\s*[:\-]?\s*)(?P<x>"
+                         r"\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}|\d{1,2}(?:st|nd|rd|th)?\s+"
+                         r"[A-Za-z]{3,9}\.?,?\s+\d{2,4}|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})")),
+    ("[ID]", re.compile(r"(?i:\b(?:mrn|medical record (?:number|no\.?)|hospital (?:number|no\.?)|nhs (?:number|no\.?)|"
+                        r"patient id|accession(?: (?:number|no\.?))?|acc|study id|id)\b\.?\s*(?:#|no\.?|:)?\s*)"
+                        r"(?P<x>(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9][A-Za-z0-9\-]{2,})")),
+    ("[ADDRESS]", re.compile(r"\b\d{1,5}\s+(?:[A-Z][a-z]+\s+){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Boulevard|"
+                             r"Blvd|Court|Ct|Way|Place|Pl|Terrace|Close|Crescent|Drive|Highway|Hwy)\b\.?"
+                             r"(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})?")),
+    ("[ZIP]", re.compile(r"\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b|(?i:\bzip(?: code)?\s*:?\s*)\d{5}(?:-\d{4})?\b")),
     ("[NAME]", re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Miss|Prof|Sr|Nurse)\.?\s+(?P<x>" + _NAME + ")")),
     ("[NAME]", re.compile(r"(?i:\b(?:patient name|patient|name|reported by|dictated by|verified by|signed by|"
                           r"referrer|referring (?:doctor|clinician)|consultant|radiologist)\s*:\s*)(?P<x>" + _NAME + ")")),
@@ -27,11 +37,41 @@ RULES = [
 ]
 
 
-def deidentify(text: str):
+DATE_LABELS = ("[DATE]",)
+
+
+def _known_rx(known):
+    """Exact identifiers known from the record itself (its MRN, accession, file name, name fields), matched as
+    whole tokens, case-insensitive; numbers also without leading zeros."""
+    alts = []
+    for v in known or ():
+        v = str(v or "").strip()
+        if len(v) < 3:
+            continue
+        alts.append(re.escape(v))
+        if v.isdigit() and v.lstrip("0") != v and len(v.lstrip("0")) >= 3:
+            alts.append(re.escape(v.lstrip("0")))
+        if " " in v:                                  # a full name: each part of 3+ letters as well
+            alts += [re.escape(w) for w in v.split() if len(w) >= 3 and w.isalpha()]
+    if not alts:
+        return None
+    return re.compile(r"(?<![\w])0*(?:" + "|".join(sorted(set(alts), key=len, reverse=True)) + r")(?![\w])", re.I)
+
+
+def deidentify(text: str, *, keep_dates=False, known=(), known_names=()):
     """Returns (clean_text, mapper) where mapper(pos) maps an original position to the clean text,
-    or None inside a removed span (so highlights on removed text are dropped)."""
+    or None inside a removed span (so highlights on removed text are dropped).
+    keep_dates: leave dates in the text (a dated longitudinal review needs them); dates of birth are still removed.
+    known / known_names: identifiers and names recorded with this report, removed wherever they occur."""
     spans = []
-    for label, rx in RULES:
+    rules = list(RULES)
+    for label, vals in (("[NAME]", known_names), ("[ID]", known)):
+        rx = _known_rx(vals)
+        if rx is not None:
+            rules.insert(0, (label, rx))
+    for label, rx in rules:
+        if keep_dates and label in DATE_LABELS:
+            continue
         for m in rx.finditer(text or ""):
             g = "x" if "x" in rx.groupindex else 0
             a0, b0 = m.start(g), m.end(g)
@@ -143,3 +183,80 @@ def privacy_check(results, *, include_text, deid, pseudonymized, kept_columns=()
     rows.append(("Note", "Rule-based de-identification cannot find every identifier. This workbook is not "
                          "certified anonymous; check it before sharing."))
     return rows
+
+
+# --------------------------------------------------------------------------- #
+# Privacy review: what an automated check can still see (for a HUMAN to inspect; nothing is certified)
+# --------------------------------------------------------------------------- #
+_MEDICAL_CAPS = set("""
+the a an no there this these that findings impression conclusion history clinical indication technique comparison
+report addendum mri ct cta mra mrv pet spect xr us dwi adc swi gre flair t1 t2 tof contrast gadolinium left right
+bilateral middle anterior posterior inferior superior cerebral cerebellar artery arteries vein sinus circle willis
+internal external carotid vertebral basilar communicating ica mca aca pca pcomm acomm sylvian fissure lobe frontal
+parietal temporal occipital insula thalamus pons midbrain medulla corpus callosum basal ganglia white matter grey gray
+ventricle ventricles lateral third fourth septum pellucidum siderosis superficial cortical microbleed microbleeds
+amyloid angiopathy related inflammation aneurysm aneurysms stenosis occlusion dissection haemorrhage hemorrhage
+subarachnoid subdural extradural intracerebral infarct infarction ischaemia ischemia stroke tia normal stable
+unchanged new increased decreased interval follow up recommend recommended correlation clinical dr mr mrs ms prof
+please see note signed verified reported dictated department radiology neuroradiology hospital university
+january february march april may june july august september october november december monday tuesday wednesday
+thursday friday saturday sunday segment segments m1 m2 m3 a1 a2 p1 p2 c1 c2 c3 c4 c5 c6 c7 boston criteria modified
+edinburgh fazekas grade score""".split())
+_CAPS = re.compile(r"\b[A-Z][a-z'\-]{1,}(?:\s+[A-Z][a-z'\-]{1,}){1,2}\b")
+_FLAGS = [
+    ("possible name", None),
+    ("number of 5+ digits", re.compile(r"(?<![\w.])\d{5,}(?!\w|\.\d)")),
+    ("date", re.compile(r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b|\b\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}\b|\b\d{1,2}\s+"
+                        r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{4}\b", re.I)),
+    ("age 90 or over", re.compile(r"\b(?:9\d|1[0-2]\d)[\s\-]*(?:years?|yrs?|y/?o|year-old)\b", re.I)),
+    ("e-mail or web address", re.compile(r"@|\bhttps?://|\bwww\.", re.I)),
+    ("street-like address", re.compile(r"\b\d{1,5}\s+[A-Z][a-z]+\s+(?:[A-Z][a-z]+\s+)?(?:Street|St|Road|Rd|Avenue|"
+                                       r"Ave|Lane|Ln|Drive|Way|Close|Court)\b")),
+]
+
+
+def privacy_scan(text):
+    """Possible identifiers still present in text: [(category, snippet)]. A FLAG for human review, not a
+    verdict: it misses identifiers it has no pattern for and flags harmless words."""
+    out = []
+    t = text or ""
+    for m in _CAPS.finditer(t):
+        words = m.group(0).split()
+        if all(w.lower().strip("'-") in _MEDICAL_CAPS for w in words):
+            continue
+        if any(w.lower() in _MEDICAL_CAPS for w in words[:1]) and len(words) == 2 and words[1].lower() in _MEDICAL_CAPS:
+            continue
+        out.append(("possible name", _snip(t, m.start(), m.end())))
+    for cat, rx in _FLAGS[1:]:
+        for m in rx.finditer(t):
+            out.append((cat, _snip(t, m.start(), m.end())))
+    return out
+
+
+def _snip(t, a, b, pad=30):
+    return ("…" if a > pad else "") + t[max(0, a - pad):b + pad].replace("\n", " ") + ("…" if b + pad < len(t) else "")
+
+
+def known_identifiers(r):
+    """(ids, names) recorded with a report that may also appear in its text: MRN, accession, a file name that
+    contains digits, ID-like metadata columns; and every metadata column whose name says it holds a name."""
+    import os
+    ids, names = [r.meta.get("MRN"), r.meta.get("Accession")], []
+    src = str(getattr(r, "source", "") or "")
+    if src:
+        stem = os.path.splitext(os.path.basename(src.split("#")[0]))[0]
+        ids += [stem] if len(stem) >= 4 and any(ch.isdigit() for ch in stem) else []
+    for k, v in r.meta.items():
+        kl = str(k).lower()
+        if "name" in kl and "exam" not in kl and "study" not in kl and "profile" not in kl:
+            names.append(v)
+        elif kl in ("patient id", "nhs number", "hospital number", "study id"):
+            ids.append(v)
+    return [str(v) for v in ids if v], [str(v) for v in names if v]
+
+
+def deidentify_for_review(text, r):
+    """De-identification used in reviewer workbooks: rules + this report's own identifiers, dates KEPT (the
+    reviewer needs the chronology; dates of birth are removed). Returns the clean text."""
+    ids, names = known_identifiers(r)
+    return deidentify(text, keep_dates=True, known=ids, known_names=names)[0]

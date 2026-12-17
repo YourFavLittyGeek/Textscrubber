@@ -757,9 +757,15 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         for k in grouped:
             grouped[k].sort(key=lambda r: (date_key(r.meta.get("Report date", "")) == "",
                                            date_key(r.meta.get("Report date", "")), r.source or r.report_id))
-    if deid:
-        from .deid import deidentify
-    text_of = (lambda r: deidentify(r.text)[0]) if deid else (lambda r: r.text)
+    from .deid import deidentify_for_review, privacy_scan
+    text_of = (lambda r: deidentify_for_review(r.text, r)) if deid else (lambda r: r.text)
+    exam_of = (lambda r: deidentify_for_review(str(r.meta.get("Exam", "") or ""), r)) if deid else \
+        (lambda r: r.meta.get("Exam", ""))
+    privacy_rows = []                         # (code shown, category, snippet): for the key file, never the workbook
+
+    def scan(code, r):
+        for cat, snip in privacy_scan(text_of(r)):
+            privacy_rows.append((code, cat, snip))
 
     # identifiers the reviewer sees
     def rcode(i):
@@ -793,7 +799,8 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
                 rs_rows.append([i, shown_id, f"{j} of {len(reps)}", rep_id,
                                 k[:10] if k else "", x.meta.get("Date status", "") if not k else "",
                                 *([] if pseudonymous else [x.meta.get("Accession", "")]),
-                                x.meta.get("Exam", ""), text_of(x)[:MAX_CELL], ""])
+                                exam_of(x), text_of(x)[:MAX_CELL], ""])
+                scan(rep_id, x)
         rs = wb.create_sheet("Reports")
         _header(rs, ["Review #", "Review ID", "Report", "Report ID", "Report date (valid)", "Date problem",
                      *([] if pseudonymous else ["Accession"]), "Exam", "Report text", ANNOTATION_COL],
@@ -815,6 +822,7 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
             k = date_key(r.meta.get("Report date", ""))
             _append(ws, [i, shown_id] + ([] if pseudonymous else [r.meta.get("MRN", ""), r.meta.get("Accession", "")])
                     + [k[:10] if k else "", text_of(r)[:MAX_CELL], "", ""])
+            scan(shown_id, r)
             for c in ws[ws._current_row]:
                 c.alignment = Alignment(vertical="top", wrap_text=True)
     period = ("", "")
@@ -826,7 +834,9 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
                                if grouped is not None else "one report per sampled report")
     design["Reviewer identifiers"] = ("pseudonymous review codes (crosswalk in key file)" if pseudonymous
                                       else "MRN / source shown to reviewer")
-    design["Report text"] = "rule-based de-identified" if deid else "as written"
+    design["Report text"] = ("rule-based redaction (names/IDs/contacts/addresses/dates of birth; report dates "
+                             "kept)" if deid else "as written (no redaction)")
+    design["Privacy flags"] = f"{len(privacy_rows)} possible identifiers flagged for human review (key file)"
     pr = wb.create_sheet("Protocol")
     _header(pr, ["Topic", "Instruction"], [30, 120])
     for row in review_protocol(profile, policy or design.get("Policy", ""), period, unit):
@@ -838,6 +848,11 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     _append(ab, ["Design ID", design["Design ID"]])
     _append(ab, [MAPPING_DIGEST, design[MAPPING_DIGEST]])
     _append(ab, ["Match labels on", "Review ID"])
+    _append(ab, ["Privacy", ("Automated rule-based redaction was applied to the report text. " if deid else
+                             "Report text is shown AS WRITTEN (no redaction). ")
+                 + "Report dates and dates in the text are shown (not shifted). Automated checks cannot find every "
+                   "identifier: this workbook is pseudonymised, NOT certified de-identified. Do not share it outside "
+                   "the approved team without a privacy review."])
     _append(ab, ["How to label", "Follow the Protocol sheet. " + (
         "Read every report of the patient on the Reports sheet, then give ONE label per patient on the Patient "
         "labels sheet (1, 0 or I)." if grouped is not None else "Give one label per report (1, 0 or I).")
@@ -860,6 +875,12 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     for row in crosswalk:
         _append(cw, [row.get(k, "") for k in ("Review ID shown", "Review ID", "MRN", "Report ID shown", "Report",
                                                "Accession")])
+    pv = kb.create_sheet("Privacy review")
+    _header(pv, ["Review ID / Report ID shown", "Category", "Text around it (as shown to the reviewer)"], [22, 22, 100])
+    for row in privacy_rows:
+        _append(pv, list(row))
+    if not privacy_rows:
+        _append(pv, ["", "", "Nothing flagged. This does NOT mean the text has no identifiers."])
     ds = kb.create_sheet("Sampling design")
     for k, v in design.items():
         if k not in ("strata", "sampled"):
@@ -875,6 +896,24 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     expect = {"Design ID": design["Design ID"], "Cohort fingerprint": design.get("Cohort fingerprint"),
               MAPPING_DIGEST: design[MAPPING_DIGEST], "units": len(sample)}
     return _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite)
+
+
+def review_privacy_preview(sample, results, policy, unit, deid=False):
+    """Before exporting: which possible identifiers the automated check still sees in the text the reviewer
+    would get. Returns {"reports": n, "deid": bool, "flags": {category: count}}. Counts only; nothing certified."""
+    from .deid import deidentify_for_review, privacy_scan
+    from .eligibility import eligible
+    from .research import patient_key
+    if unit == "patient" and results is not None:
+        keys = {patient_key(r) for r in sample}
+        reps = [r for r in eligible(results, policy) if patient_key(r) in keys]
+    else:
+        reps = list(sample)
+    flags = {}
+    for r in reps:
+        for cat, _s in privacy_scan(deidentify_for_review(r.text, r) if deid else r.text):
+            flags[cat] = flags.get(cat, 0) + 1
+    return {"reports": len(reps), "deid": bool(deid), "flags": flags}
 
 
 def _check_review_pair(wb_path, key_path, expect):

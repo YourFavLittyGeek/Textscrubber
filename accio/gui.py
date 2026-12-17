@@ -19,7 +19,7 @@ import customtkinter as ctk
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import (ReviewExportError, ReviewExportIncomplete, export, export_adjudication, export_review,
-                     export_validation, key_path_for)
+                     export_validation, key_path_for, review_privacy_preview)
 from .pipeline import guard_incomplete, prepare_reports
 from .research import (DESIGNS, collect_label_states, inter_rater, label_column_problem, learn_weights, parse_label,
                        review_sample, sampling_design,
@@ -1822,6 +1822,20 @@ class AccioApp(ctk.CTk):
         unit, per = ("patient" if has_mrn else "report"), {"Likely": 50, "Possible": 50, "Unlikely": 100}
         sample = review_sample(self.results, per, unit=unit, policy=self._policy())
         design = sampling_design(self.results, sample, per, 2026, unit, self._policy())
+        deid = bool(run_options().get("deid", False))
+        pv = review_privacy_preview(sample, self.results, self._policy(), unit, deid)
+        flags = ", ".join(f"{n} {c}" for c, n in sorted(pv["flags"].items())) or "none"
+        if not messagebox.askyesno(
+                APP_NAME, "Privacy review before creating the reviewer workbook\n\n"
+                f"Reports shown to the reviewer: {pv['reports']}\n"
+                f"Rule-based redaction of names, IDs, contacts, addresses, dates of birth: "
+                f"{'ON' if deid else 'OFF (text as written; turn it on in Run options)'}\n"
+                "Report dates: shown (not shifted)\n"
+                f"Possible identifiers still flagged by the automated check: {flags}\n\n"
+                "Automated checks are imperfect. The flagged text will be listed in the key file ('Privacy review' "
+                "sheet) so that you can inspect it BEFORE sharing the workbook. The workbook is pseudonymised, not "
+                "certified de-identified.\n\nCreate the review sample?"):
+            return
         existing = [x.name for x in (Path(p), key_path_for(p)) if x.exists()]
         if existing and not messagebox.askyesno(
                 APP_NAME, "These files already exist:\n\n• " + "\n• ".join(existing) + "\n\nReplace BOTH? An "
@@ -1831,7 +1845,7 @@ class AccioApp(ctk.CTk):
             return
         try:
             _p, key_path = export_review(sample, p, design, self.results, self._policy(),
-                                         profile=self.current_profile(), deid=run_options().get("deid", False),
+                                         profile=self.current_profile(), deid=deid,
                                          overwrite=bool(existing))
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")

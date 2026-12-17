@@ -211,6 +211,7 @@ def _app(monkeypatch, res, msgs):
     for n in ("showerror", "showinfo", "showwarning"):
         monkeypatch.setattr(g.messagebox, n, lambda *a, n=n, **k: msgs.append((n, " ".join(map(str, a)))))
     monkeypatch.setattr(g, "open_path", lambda p: msgs.append(("open", p)))
+    monkeypatch.setattr(g.messagebox, "askyesno", lambda *a, **k: True)     # 1.8.7: privacy review confirmed
     monkeypatch.setattr(g, "run_options", lambda: {})
     return app
 
