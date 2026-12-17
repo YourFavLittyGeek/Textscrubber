@@ -263,7 +263,7 @@ def sampling_design(results, sample, per_class, seed, unit, policy=DEFAULT_POLIC
                      "Sampled": n_s, "Inclusion probability": (n_s / n_el) if n_el else None,
                      "Sampling weight": (n_el / n_s) if n_s else None})
     import uuid
-    return {"Design ID": uuid.uuid4().hex[:12].upper(),
+    d = {"Design ID": uuid.uuid4().hex[:12].upper(),
             "Cohort fingerprint": cohort_fingerprint(results, unit, policy),
             "Policy": policy, "Unit": unit,
             "Sampling method": "stratified simple random sample without replacement, by Accio class",
@@ -272,6 +272,8 @@ def sampling_design(results, sample, per_class, seed, unit, policy=DEFAULT_POLIC
             "Duplicate policy": f"{policy} ({POLICY_TEXT[policy]})",
             "Eligibility": "analysed reports; incomplete extractions excluded", "strata": rows,
             "sampled": [review_id(r, unit) for r in sample]}
+    d[DESIGN_DIGEST] = design_digest(d)
+    return d
 
 
 def cohort_fingerprint(results, unit, policy=DEFAULT_POLICY) -> str:
@@ -328,6 +330,7 @@ class KeyMismatchError(ValueError):
 
 
 MAPPING_DIGEST = "Mapping digest"
+DESIGN_DIGEST = "Design digest"
 
 
 def _sha(obj) -> str:
@@ -344,6 +347,16 @@ def mapping_digest(design_id, fingerprint, unit, rows) -> str:
     m = sorted([str(r.get("Review ID shown") or ""), str(r.get("Review ID") or ""), str(r.get("Report ID shown") or ""),
                 str(r.get("Report") or "")] for r in rows)
     return _sha({"design": str(design_id), "fingerprint": str(fingerprint), "unit": str(unit), "mapping": m})
+
+
+def design_digest(design) -> str:
+    """SHA-256 over the immutable part of a sampling design (identity, unit, policy, cohort, strata counts and the
+    sampled units), set by sampling_design(); a design object changed afterwards no longer matches."""
+    strata = [[str(r.get("Stratum (Accio class)")), int(r.get("Eligible") or 0), int(r.get("Requested") or 0),
+               int(r.get("Sampled") or 0)] for r in design.get("strata", [])]
+    return _sha({"id": design.get("Design ID"), "unit": design.get("Unit"), "policy": design.get("Policy"),
+                 "fingerprint": design.get("Cohort fingerprint"), "strata": strata,
+                 "sampled": list(design.get("sampled", []))})
 
 
 def review_codes(design):

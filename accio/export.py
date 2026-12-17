@@ -590,12 +590,37 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     de-identification to the report text (it cannot catch everything)."""
     from .dates import date_key
     from .eligibility import POLICY_TEXT, eligible
-    from .research import MAPPING_DIGEST, cohort_fingerprint, mapping_digest, patient_key, review_id
+    import copy
+    from .research import (DESIGN_DIGEST, MAPPING_DIGEST, cohort_fingerprint, design_digest, mapping_digest,
+                           patient_key, review_id)
     if not design:
         raise ReviewExportError("A review workbook needs the sampling design (sampling_design()).")
+    design = copy.deepcopy(design)                 # never change the caller's design object
     unit = design.get("Unit")
     if unit not in ("patient", "report"):
         raise ReviewExportError(f"Unknown sampling unit in the design: {unit!r}.")
+    if not design.get("Design ID"):
+        raise ReviewExportError("The sampling design has no Design ID.")
+    if design.get(DESIGN_DIGEST) != design_digest(design):
+        raise ReviewExportError("The sampling design was changed after the sample was drawn (design digest "
+                                "differs), or it was not made by sampling_design(). Draw a new review sample.")
+    # the sample must be exactly the design's sampled units, each once (canonical internal review IDs)
+    ids = [review_id(r, unit) for r in sample]
+    seen_obj = set()
+    for r in sample:
+        if id(r) in seen_obj:
+            raise ReviewExportError("The same report appears more than once in the sample.")
+        seen_obj.add(id(r))
+    dup = sorted({x for x in ids if ids.count(x) > 1})
+    if dup:
+        raise ReviewExportError(f"{len(dup)} {unit}(s) appear more than once in the sample; each sampled {unit} "
+                                "must appear exactly once.")
+    expected = list(design.get("sampled", []))
+    if sorted(ids) != sorted(expected):
+        extra, missing = set(ids) - set(expected), set(expected) - set(ids)
+        raise ReviewExportError(f"The sample does not match the design {design['Design ID']}: {len(missing)} "
+                                f"sampled {unit}(s) missing, {len(extra)} not in the design. Export the sample "
+                                "that was drawn with this design.")
     if unit == "report":
         policy = policy or design.get("Policy")    # report-level: one report per row, nothing is grouped
     grouped = None

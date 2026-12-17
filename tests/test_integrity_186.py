@@ -289,6 +289,70 @@ def test_m1_gui_shows_refusal_and_no_success(tmp_path, monkeypatch, case):
     assert [m[0] for m in msgs] == ["showinfo", "open"] and out.exists()
 
 
+# ============================ M2 ============================================================================
+def test_m2_exact_sample_ok_and_design_untouched(tmp_path):
+    res = cohort()
+    s, d = design_for(res, ["a1", "b1", "n1", "n2"])
+    before = copy.deepcopy(d)
+    w, _k = export_review(s, tmp_path / "ok.xlsx", d, res, POL)
+    assert d == before                                           # caller's design not changed
+    pl = list(load_workbook(w)["Patient labels"].iter_rows(min_row=2, values_only=True))
+    assert [r[2] for r in pl] == [3, 1, 1, 1]                    # M111: all 3 reports; n1, n2 separate units
+    export_review(list(reversed(s)), tmp_path / "rev.xlsx", d, res, POL)   # order is not identity
+
+
+@pytest.mark.parametrize("case", ["missing", "extra", "duplicate patient", "duplicate report", "other sample"])
+def test_m2_sample_must_equal_design(tmp_path, case):
+    res = cohort()
+    by = {r.source: r for r in res}
+    s, d = design_for(res, ["a1", "b1"])
+    bad = {"missing": s[:1], "extra": s + [by["c1"]], "duplicate patient": s + [by["a2"]],
+           "duplicate report": s + [s[0]], "other sample": [by["c1"], by["e1"]]}[case]
+    with pytest.raises(ReviewExportError):
+        export_review(bad, tmp_path / "x.xlsx", d, res, POL)
+    assert not (tmp_path / "x.xlsx").exists()
+
+
+def test_m2_duplicate_patient_even_if_design_lists_it_twice(tmp_path):
+    res = cohort()
+    by = {r.source: r for r in res}
+    s = [by["a1"], by["a2"]]                                     # two reports of the same patient
+    d = sampling_design(res, s, {"Likely": 1, "Unlikely": 1}, 1, "patient", POL)
+    with pytest.raises(ReviewExportError, match="more than once"):
+        export_review(s, tmp_path / "x.xlsx", d, res, POL)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda d: d.__setitem__("Design ID", "000000000000"),
+    lambda d: d.__setitem__("Unit", "report"),
+    lambda d: d["sampled"].append("M444"),
+    lambda d: d["strata"][0].__setitem__("Eligible", 99),
+    lambda d: d.__setitem__("Policy", "include_all"),
+])
+def test_m2_design_changed_after_sampling_refused(tmp_path, mutate):
+    res = cohort()
+    s, d = design_for(res, ["a1", "b1"])
+    mutate(d)
+    with pytest.raises(ReviewExportError):
+        export_review(s, tmp_path / "x.xlsx", d, res, d.get("Policy", POL))
+
+
+def test_m2_wrong_cohort_and_changed_policy_refused(tmp_path):
+    res = cohort()
+    s, d = design_for(res, ["a1", "b1"])
+    with pytest.raises(ReviewExportError, match="fingerprint"):
+        export_review(s, tmp_path / "x.xlsx", d, res[:-2], POL)
+    with pytest.raises(ReviewExportError, match="policy"):
+        export_review(s, tmp_path / "x.xlsx", d, res, "include_all")
+
+
+def test_m2_no_mrn_units_stay_distinct(tmp_path):
+    res = cohort()
+    s, d = design_for(res, ["n1", "n2"])
+    w, k = export_review(s, tmp_path / "n.xlsx", d, res, POL)
+    assert sorted(read_design(k)["crosswalk"].values()) == ["(no MRN) n1", "(no MRN) n2"]
+
+
 def test_end_to_end_weighted_after_verified_translation(tmp_path):
     res = cohort()
     s, d, w, k = export(tmp_path, res, ["a1", "b1", "c1", "e1", "n1", "n2"], "E.xlsx")
