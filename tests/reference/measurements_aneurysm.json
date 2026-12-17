@@ -1,0 +1,14 @@
+[
+ {"text": "There is a 6 mm aneurysm of the left MCA bifurcation.", "expect": {"Left MCA": 6}},
+ {"text": "Right MCA aneurysm 8 mm, ACOM aneurysm 3 mm.", "expect": {"Right MCA": 8, "ACOM": 3}},
+ {"text": "Aneurysms: right MCA 6 mm; ACOM 3 mm.", "expect": {"Right MCA": 6, "ACOM": 3}},
+ {"text": "There is an aneurysm at the left PCOM. It measures 5 mm.", "expect": {"Left PCOM": 5}},
+ {"text": "1.2 cm basilar tip aneurysm with a 4 mm neck.", "expect": {"Basilar tip": 12}},
+ {"text": "Left ICA aneurysm, previously 4 mm, now 6 mm.", "expect": {"Left ICA": 6}},
+ {"text": "No aneurysm. Small 5 mm infarct in the right MCA territory.", "expect": {}},
+ {"text": "The ACOM aneurysm measures 2.5 mm.", "expect": {"ACOM": 2.5}},
+ {"text": "Aneurysm of the right PCOM measuring 0.4 cm.", "expect": {"Right PCOM": 4}},
+ {"text": "A 3 mm aneurysm is seen. Its location is uncertain.", "expect": {"location not stated": 3}},
+ {"text": "Left MCA aneurysm has grown from 4 mm to 7 mm.", "expect": {"Left MCA": 7}},
+ {"text": "Bilateral MCA aneurysms, right 5 mm and left 3 mm.", "known_limitation": "sides given after the values are not split", "expect": {"Right MCA": 5, "Left MCA": 3}}
+]

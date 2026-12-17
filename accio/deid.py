@@ -76,4 +76,70 @@ def deidentify_result(r):
         h2.sentence = deidentify(h.sentence)[0]
         hits.append(h2)
     new.hits = hits
+    new.measure_evidence = [dict(e, Sentence=deidentify(e.get("Sentence", ""))[0]) for e in r.measure_evidence]
     return new
+
+
+# --------------------------------------------------------------------------- #
+# Pseudonymisation (opt-in): identifiers replaced by codes, the link kept in a SEPARATE key file
+# --------------------------------------------------------------------------- #
+PSEUDO_FIELDS = (("MRN", "P"), ("Accession", "A"))
+
+
+def pseudonymize_results(results, removed=None):
+    """Copies of the results (and of the removed-duplicate rows) whose MRN and Accession are replaced by codes
+    (P000001, A000001), the same code for the same identifier everywhere. A missing identifier stays missing,
+    so patients without an MRN are still never merged. Returns (results, removed, key_rows); key_rows link
+    each code to the original value and must be stored apart from the shared workbook. Report text is not
+    changed here (use deidentify for that)."""
+    import copy
+    from .research import norm_id
+    codes = {f: {} for f, _p in PSEUDO_FIELDS}
+
+    def code(field, value):
+        raw = str(value or "").strip()
+        if not raw:
+            return value
+        k = norm_id(raw)
+        table = codes[field]
+        if k not in table:
+            prefix = dict(PSEUDO_FIELDS)[field]
+            table[k] = (f"{prefix}{len(table) + 1:06d}", raw)
+        return table[k][0]
+
+    def meta(m):
+        m = dict(m)
+        for f, _p in PSEUDO_FIELDS:
+            if f in m:
+                m[f] = code(f, m[f])
+        return m
+
+    out = []
+    for r in results:
+        n = copy.copy(r)
+        n.meta = meta(r.meta)
+        if r.report_id and r.report_id == str(r.meta.get("MRN") or ""):
+            n.report_id = n.meta["MRN"]
+        out.append(n)
+    rem = [(src, meta(m), why, kept) for src, m, why, kept in (removed or [])]
+    key_rows = [{"Identifier": f, "Code": c, "Original value": raw}
+                for f, table in codes.items() for c, raw in table.values()]
+    return out, rem, key_rows
+
+
+def privacy_check(results, *, include_text, deid, pseudonymized, kept_columns=()):
+    """Plain statements of which identifying data the workbook contains, for the Run info sheet."""
+    has = lambda f: any(str(r.meta.get(f) or "").strip() for r in results)
+    rows = [("MRN", "pseudonymised (codes; key saved separately)" if pseudonymized and has("MRN")
+             else "included" if has("MRN") else "not present"),
+            ("Accession", "pseudonymised" if pseudonymized and has("Accession")
+             else "included" if has("Accession") else "not present"),
+            ("Report text", "not included" if not include_text else
+             "included, de-identified by rules (check before sharing)" if deid else "included as written"),
+            ("Evidence sentences", "de-identified by rules" if deid else "included as written"),
+            ("Report dates", "included" if has("Report date") else "not present")]
+    if kept_columns:
+        rows.append(("Extra columns kept", ", ".join(kept_columns) + " (not checked; may hold identifiers)"))
+    rows.append(("Note", "Rule-based de-identification cannot find every identifier. This workbook is not "
+                         "certified anonymous; check it before sharing."))
+    return rows

@@ -538,9 +538,11 @@ class ColumnMapper(ctk.CTkToplevel):
         self.loading.configure(text="Reading the sheet…")
         box = {}
 
+        sheet = self.sheet.get() or None      # read Tk state here: worker threads must not touch Tk
+
         def work():
             try:
-                box["rows"] = preview_rows(self.path, self.sheet.get() or None, n=self.PREVIEW_ROWS + 11)
+                box["rows"] = preview_rows(self.path, sheet, n=self.PREVIEW_ROWS + 11)
             except Exception as e:   # noqa: BLE001 - shown to the user
                 box["error"] = e
         threading.Thread(target=work, daemon=True).start()
@@ -785,7 +787,7 @@ class ColumnMapper(ctk.CTkToplevel):
         self.destroy()
 
 
-RUN_DEFAULTS = {"dups": "Mark", "followup": True, "stable_pct": 10.0, "deid": False, "also": []}
+RUN_DEFAULTS = {"dups": "Mark", "followup": True, "stable_pct": 10.0, "deid": False, "pseudo": False, "also": []}
 
 
 def run_options() -> dict:
@@ -800,6 +802,8 @@ def describe_run_options(o, current=None) -> str:
             f"follow-up on (stable ±{o['stable_pct']:g}%)" if o["followup"] else "follow-up off"]
     if o["deid"]:
         bits.append("text de-identified")
+    if o.get("pseudo"):
+        bits.append("MRN pseudonymised")
     if also:
         bits.append(f"+{len(also)} more profile{'s' if len(also) > 1 else ''}")
     return " · ".join(bits)
@@ -811,7 +815,7 @@ class RunOptionsDialog(ctk.CTkToplevel):
     def __init__(self, master, profile_names, current, on_done):
         super().__init__(master, fg_color=BG)
         self.title(f"{APP_NAME} – Run options")
-        self.geometry("760x800")
+        self.geometry("760x880")
         self.minsize(700, 760)
         self.on_done = on_done
         o = run_options()
@@ -860,7 +864,15 @@ class RunOptionsDialog(ctk.CTkToplevel):
         ctk.CTkLabel(c, text="Names after titles or labels, dates, phone numbers, e-mails, postcodes and long ID "
                              "numbers in the text are replaced by [NAME], [DATE] … The MRN column is kept. Rules "
                              "cannot catch everything: check before sharing.", font=F(11), text_color=MUTED,
-                     wraplength=680, justify="left").pack(anchor="w", padx=18, pady=(0, 14))
+                     wraplength=680, justify="left").pack(anchor="w", padx=18, pady=(0, 4))
+        self.pseudo = tk.BooleanVar(value=o.get("pseudo", False))
+        ctk.CTkCheckBox(c, text="Replace MRN and accession by codes (pseudonymise)", variable=self.pseudo,
+                        font=F(13, "bold"), text_color=TEXT, fg_color=ACCENT, checkbox_width=16,
+                        checkbox_height=16).pack(anchor="w", padx=18, pady=(6, 0))
+        ctk.CTkLabel(c, text="Off by default: the MRN stays in the export. When on, the codes are linked to the "
+                             "real numbers in a separate “linkage key” file next to the results; keep it apart.",
+                     font=F(11), text_color=MUTED, wraplength=680, justify="left").pack(anchor="w", padx=18,
+                                                                                         pady=(0, 14))
 
         c = card(self)
         c.pack(fill="x", **pad)
@@ -895,7 +907,7 @@ class RunOptionsDialog(ctk.CTkToplevel):
             self.err.configure(text="Stable margin must be a number from 0 to 100.")
             return
         o = {"dups": self.dups.get(), "followup": bool(self.fu.get()), "stable_pct": pct,
-             "deid": bool(self.deid.get()), "also": [n for n, v in self.also.items() if v.get()]}
+             "deid": bool(self.deid.get()), "pseudo": bool(self.pseudo.get()), "also": [n for n, v in self.also.items() if v.get()]}
         save_settings(run_options=o)
         self.on_done(o)
         self.destroy()
@@ -2108,7 +2120,7 @@ class AccioApp(ctk.CTk):
             try:
                 export(results, prof, out, include_text=inc, run_info=run_info, removed=removed, flow=flow,
                        problems=prep.problems,
-                       deid=opts["deid"], stable_pct=opts["stable_pct"], followup=opts["followup"])
+                       deid=opts["deid"], pseudonymize=opts.get("pseudo", False), stable_pct=opts["stable_pct"], followup=opts["followup"])
                 self.run_info, self.inc_text = run_info, inc
             except PermissionError:
                 raise PermissionError(f"Cannot write {out}.\nIs the file open in Excel? Close it and try again.")

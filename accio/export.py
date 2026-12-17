@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
@@ -169,7 +170,7 @@ def _median_iqr(vals):
 
 
 def export(results, profile, path, include_text=True, run_info: dict | None = None, *, removed=None, flow=None,
-           deid=False, stable_pct=None, followup=True, problems=None):
+           deid=False, stable_pct=None, followup=True, problems=None, pseudonymize=False):
     """removed: duplicate reports left out [(source, meta, status, kept source)]. flow: counts before analysis
     (rows read, empty, filtered). deid: de-identify report text and sentences in this workbook."""
     from .followup import (STABLE_PCT_DEFAULT, class_paths, finding_followup, measurement_followup, timeline)
@@ -177,6 +178,20 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     """Results workbook, written as a STREAM (openpyxl write-only mode): rows go to disk as they are made.
     The earlier in-memory workbook needed ~3.4 GB for 50,000 reports and crashed the app on big sheets."""
     wb = Workbook(write_only=True)
+    run_info = dict(run_info or {})
+    if pseudonymize:
+        from .deid import pseudonymize_results
+        results, removed, key_rows = pseudonymize_results(results, removed)
+        kp = Path(path).with_name(Path(path).stem + " - linkage key (keep separate).xlsx")
+        kw = Workbook(write_only=True)
+        _dict_sheet(kw, "Linkage key", key_rows, {"Original value": 24})
+        kw.save(kp)
+        run_info["Linkage key file"] = kp.name + " (not inside this workbook; store it apart)"
+    from .deid import privacy_check
+    for k, v in privacy_check(results, include_text=include_text, deid=deid, pseudonymized=pseudonymize,
+                              kept_columns=[c for c in str(run_info.get("Columns kept", "")).split(", ")
+                                            if c and c != "none"]):
+        run_info["Privacy: " + k] = v
     shown = results
     if deid:
         from .deid import deidentify_result
@@ -313,6 +328,15 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
         for h in r.hits:
             ev.append(_wcells(ev, [r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), h.concept, h.term,
                                    h.status, h.change, h.section, h.contribution, h.sentence]))
+
+    # ---------------- Measurement evidence ----------------
+    if getattr(profile, "measurements", None):
+        _dict_sheet(wb, "Measurement evidence", [
+            {"MRN / Report ID": r.meta.get("MRN", r.report_id), "Accession": r.meta.get("Accession", ""),
+             "Report date": r.meta.get("Report date", ""), **e}
+            for r in shown for e in r.measure_evidence],
+            {"Sentence": 100, "Location": 22, "Location from": 18, "Measurement": 20},
+            empty_note="No measurement values were found.")
 
     # ---------------- Duplicates left out ----------------
     if removed:

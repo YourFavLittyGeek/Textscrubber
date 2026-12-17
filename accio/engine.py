@@ -175,6 +175,9 @@ UNIT_ALIASES = {"mm": {"mm": 1, "millimetre": 1, "millimeter": 1, "cm": 10, "cen
 _NUM = r"(\d+(?:[.,]\d+)?)"
 NEAR_CHARS = 40
 LOC_UNKNOWN = "location not stated"
+# a size that names its own part ("a 4 mm neck", "3 mm dome") belongs to that part, not to the main finding
+PART_AFTER_RE = re.compile(r"\s*(?:wide\s+|long\s+)?(neck|dome|stalk|base|width|daughter sac|bleb)\b", re.I)
+
 PRIOR_RE = re.compile(r"\b(?:previously|previous|prior|formerly|before|from|compared (?:with|to)|was)\b[\s:,(]*"
                       r"(?:measuring|measured|of|at|approximately|approx\.?|about|~)?\s*$", re.IGNORECASE)
 NUMBER_WORDS = {"no": 0, "none": 0, "zero": 0, "a single": 1, "single": 1, "one": 1, "two": 2, "three": 3,
@@ -271,6 +274,11 @@ class Measurement:
 
     def find_all(self, text: str, sentences):
         """[(value, location label)] for every value found."""
+        return [(v, loc) for v, loc, _s, _how in self.scan(text, sentences)]
+
+    def scan(self, text: str, sentences):
+        """[(value, location label, sentence, how the location was found)] — the evidence for each value.
+        how: "same sentence", "previous sentence" (carried over), or "" (no location)."""
         out = []
         prev_had_near, carried_loc = False, ""
         for a, b in sentences:
@@ -294,6 +302,11 @@ class Measurement:
                 # a value given as the earlier one ("previously 25 mm", "from 25 mm to 20 mm") is history
                 found = [m for m in self.value_re.finditer(sent)
                          if not PRIOR_RE.search(sent[max(0, m.start() - 22):m.start()])]
+                if self.near_re:
+                    def own_part(m):
+                        pm = PART_AFTER_RE.match(sent, m.end())
+                        return pm and not self.near_re.search(pm.group(1))
+                    found = [m for m in found if not own_part(m)]
                 if self.near_re:
                     # each word takes its nearest number, within 40 characters ("1.2 cm aneurysm with a 4 mm neck")
                     def gap(m, nm):
@@ -336,8 +349,10 @@ class Measurement:
                         w = bm.group(1).lower()
                         hits.append((float(w) if w.isdigit() else float(NUMBER_WORDS[w]), nm.start()))
             for v, pos in hits:
-                loc = (self._locate(sent, pos) or carried_loc) if self.loc_res else ""
-                out.append((v, loc))
+                here = self._locate(sent, pos) if self.loc_res else ""
+                loc = (here or carried_loc) if self.loc_res else ""
+                how = "same sentence" if here else "previous sentence" if loc else ""
+                out.append((v, loc, sent.strip(), how))
             prev_had_near = True
             carried_loc = here_loc or carried_loc
         return out
@@ -526,6 +541,7 @@ class Result:
     hits: list[Hit]
     meta: dict = field(default_factory=dict)   # MRN, Accession, Report date ...
     measures: dict = field(default_factory=dict)   # measurement name -> number
+    measure_evidence: list = field(default_factory=list)  # one dict per value found (see Measurement.scan)
     others: dict = field(default_factory=dict)     # other profiles run at the same time: name -> summary
 
 
@@ -646,10 +662,14 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
     raw = [(c, m.start(), m.end()) for c in profile.concepts if c.combined is not None
            for m in c.combined.finditer(text)]
     fuzzy_on = profile.fuzzy and profile.fuzzy_vocab
-    measures = {}
+    measures, evidence = {}, []
     if profile.measurements:
         sl = list(_sentences(text))
         for mdef in profile.measurements:
+            for v, loc, sent, how in mdef.scan(text, sl):
+                evidence.append({"Measurement": mdef.name, "Value": v, "Unit": mdef.unit or "",
+                                 "Location": (loc or LOC_UNKNOWN) if mdef.loc_res else "",
+                                 "Location from": how, "Sentence": sent})
             v = mdef.find(text, sl)
             if v is not None:
                 measures[mdef.name] = v
@@ -658,7 +678,7 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
                     measures[f"{mdef.name} @ {loc or LOC_UNKNOWN}"] = lv
     if not raw and not (fuzzy_on and any(profile.fuzzy_lookup(w.group()) for w in WORD_RE.finditer(text))):
         return Result(report_id, source, original, 0, "Unlikely", not profile.required_groups, {}, [],
-                      dict(meta or {}), measures)
+                      dict(meta or {}), measures, evidence)
     sents = list(_sentences(text))
     s_starts = [a for a, _b in sents]
     by_sent: dict[int, list] = {}
@@ -747,7 +767,7 @@ def analyze(text: str, profile: Profile, report_id: str = "", source: str = "", 
         cls = "Possible"
     else:
         cls = "Unlikely"
-    return Result(report_id, source, original, score, cls, req, found, hits, dict(meta or {}), measures)
+    return Result(report_id, source, original, score, cls, req, found, hits, dict(meta or {}), measures, evidence)
 
 
 def analyze_many(reports, profile: Profile, progress=None):

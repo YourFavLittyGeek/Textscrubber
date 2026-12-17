@@ -31,6 +31,8 @@ def main():
                     help="how to read dates like 04/03/2026 (auto: from the column; ambiguous ones are flagged)")
     ap.add_argument("--no-followup", action="store_true", help="skip the follow-up-over-time sheets")
     ap.add_argument("--stable-pct", type=float, default=10.0, help="follow-up: change within this %% is stable")
+    ap.add_argument("--pseudonymize", action="store_true",
+                    help="replace MRN/accession by codes; the link goes to a separate key file (default: MRN kept)")
     ap.add_argument("--deid", action="store_true", help="de-identify report text in the Excel file")
     ap.add_argument("--also-profile", action="append", default=[], help="another profile to run (repeatable)")
     ap.add_argument("--no-text", action="store_true", help="do not copy full report text into Excel")
@@ -65,6 +67,6 @@ def main():
     run_info.update(prep.info)
     export(results, prof, a.output, include_text=not a.no_text, run_info=run_info, removed=removed, flow=flow,
            problems=prep.problems,
-           deid=a.deid, stable_pct=a.stable_pct, followup=not a.no_followup)
+           deid=a.deid, pseudonymize=a.pseudonymize, stable_pct=a.stable_pct, followup=not a.no_followup)
     counts = {k: sum(r.classification == k for r in results) for k in ("Likely", "Possible", "Unlikely")}
     print(f"{len(results)} reports -> {a.output}   {counts}")
