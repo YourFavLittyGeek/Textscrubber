@@ -1,6 +1,5 @@
 """1.8.7: one authoritative identity translation. Every public label-import entry point refuses a coded
 workbook that is not proven to belong to its key, and none falls back to MRN matching."""
-import inspect
 import re
 from pathlib import Path
 
@@ -85,5 +84,4 @@ def test_no_second_identity_translation_in_the_code():
     gui_uses = [h for h in hits if not h.startswith(tuple(allowed))]
     # the GUI may look up codes only to WRITE them (adjudication), never to translate labels
     assert all(h.startswith("gui.py") for h in gui_uses), gui_uses
-    import accio.gui as gmod
-    assert "translate_labels" not in inspect.getsource(gmod)
+    assert "translate_labels" not in (src_dir / "gui.py").read_text(encoding="utf-8")   # no tkinter needed
