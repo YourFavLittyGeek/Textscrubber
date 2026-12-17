@@ -91,7 +91,7 @@ def make_sample(tmp_path, res, policy="exclude_confirmed"):
     per = {"Likely": 3, "Possible": 3, "Unlikely": 6}
     s = review_sample(res, per, policy=policy)
     d = sampling_design(res, s, per, 2026, "patient", policy)
-    path, key = export_review(s, tmp_path / "rev.xlsx", d, res, policy)
+    path, key = export_review(s, tmp_path / "rev.xlsx", d, res, policy, pseudonymous=False)
     return s, d, path, key
 
 

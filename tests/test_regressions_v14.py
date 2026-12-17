@@ -188,12 +188,15 @@ class Blinding(unittest.TestCase):
         from openpyxl import load_workbook
         res = analyze_many([(str(i), "", "IMPRESSION: CAA-related inflammation.", {"MRN": str(i)})
                             for i in range(5)], P)
-        path, key = export_review(res, TMP / "review.xlsx")
+        from accio.research import sampling_design
+        d = sampling_design(res, res, {"Likely": 5}, 1, "patient", "exclude_confirmed")
+        # 1.8.5: patient-level export needs the design, the full results and the policy (fails closed otherwise)
+        path, key = export_review(res, TMP / "review.xlsx", d, res, "exclude_confirmed")
         wb = load_workbook(path)
-        self.assertEqual(wb.sheetnames, ["Patient labels", "Reports"])        # 1.8.4 longitudinal layout
+        self.assertEqual(wb.sheetnames, ["Patient labels", "Reports", "Protocol", "About"])
         cells = " ".join(str(c.value) for ws in wb.worksheets for row in ws.iter_rows() for c in row)
         self.assertNotIn("Likely", cells)
-        self.assertEqual(load_workbook(key)["Accio key"]["E2"].value, "Likely")
+        self.assertEqual(load_workbook(key)["Accio key"]["F2"].value, "Likely")
 
 
 class Ingest(unittest.TestCase):

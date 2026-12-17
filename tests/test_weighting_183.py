@@ -71,7 +71,7 @@ def _run(tmp_path, unit, picks, truth, drop=(), weighting=None, policy="exclude_
     sample = [by_src[s] for s in picks]
     per = {c: sum(r.classification == c for r in sample) for c in SCORE}
     d = sampling_design(res, sample, per, 1, unit, policy)
-    path, key = export_review(sample, tmp_path / f"{unit}.xlsx", d)
+    path, key = export_review(sample, tmp_path / f"{unit}.xlsx", d, res, policy, pseudonymous=False)
     labels = {review_id(by_src[s], unit): truth[s] for s in picks if s not in drop}
     prov = provenance(read_design(key), res, policy, labels, d["Design ID"])
     assert prov["verified"], prov["reasons"]
@@ -156,7 +156,7 @@ def test_unit_mismatch_never_weighted(tmp_path):
     by_src = {r.source: r for r in res}
     sample = [by_src[s] for s in P_PICKS]
     d = sampling_design(res, sample, {"Likely": 2, "Possible": 2, "Unlikely": 2}, 1, "patient")
-    _p, key = export_review(sample, tmp_path / "x.xlsx", d)
+    _p, key = export_review(sample, tmp_path / "x.xlsx", d, res, "exclude_confirmed", pseudonymous=False)
     labels = {review_id(by_src[s], "patient"): P_TRUTH[s] for s in P_PICKS}
     prov = provenance(read_design(key), res, "exclude_confirmed", labels, d["Design ID"])
     # the same verified patient design forced to report level: recorded counts no longer match

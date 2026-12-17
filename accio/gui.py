@@ -1012,6 +1012,7 @@ class LabelsDialog(ctk.CTkToplevel):
                                       for r in self.rows)
         unknown = info["unrecognised"]
         self.conflicts, self.repeated = info["conflicting"], info["repeated"]
+        self.indeterminate = info["indeterminate"]
         return labels, unknown
 
     def _count(self):
@@ -1021,6 +1022,8 @@ class LabelsDialog(ctk.CTkToplevel):
                                  + (f" · {unknown} not recognised (use 1/0 or yes/no)" if unknown else "")
                                  + (f" · {self.conflicts} IDs labelled both yes and no (left out)"
                                     if getattr(self, "conflicts", 0) else "")
+                                 + (f" · {self.indeterminate} indeterminate (not counted as negative)"
+                                    if getattr(self, "indeterminate", 0) else "")
                                  + (f" · {self.repeated} repeated IDs (one label per patient expected)"
                                     if getattr(self, "repeated", 0) else "")
                                  + (f"\nNot usable: {self.col_problem}." if getattr(self, "col_problem", "") else ""))
@@ -1797,7 +1800,8 @@ class AccioApp(ctk.CTk):
         sample = review_sample(self.results, per, unit=unit, policy=self._policy())
         design = sampling_design(self.results, sample, per, 2026, unit, self._policy())
         try:
-            _p, key_path = export_review(sample, p, design, self.results, self._policy())
+            _p, key_path = export_review(sample, p, design, self.results, self._policy(),
+                                         profile=self.current_profile(), deid=run_options().get("deid", False))
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
         unit = ("patients (all their eligible reports grouped for one patient-level label)" if has_mrn
@@ -1805,6 +1809,9 @@ class AccioApp(ctk.CTk):
         messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} {unit} saved.\n\n"
                                       f"Accio's own answers were saved separately to\n“{Path(key_path).name}”"
                                       " — keep that file away from the reviewer.\n\n"
+                                      "The reviewer sees review codes (RV-0001…), not MRNs; the key file holds "
+                                      "the crosswalk. The 'Protocol' sheet says how to decide each patient's "
+                                      "label (1 / 0 / I).\n\n"
                                       "Give it to the expert reviewer. When the label column is filled,\n"
                                       "come back here and press “Load labels…”.")
         open_path(p)
@@ -1822,7 +1829,7 @@ class AccioApp(ctk.CTk):
         return v if v in POLICIES else DEFAULT_POLICY
 
     def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id=""):
-        from .research import DESIGN_ACCIO, provenance, read_design
+        from .research import DESIGN_ACCIO, provenance, read_design, translate_labels
         prov = None
         if design == DESIGN_ACCIO:
             kp = filedialog.askopenfilename(title="Key file of this review sample (… Accio key (do not share).xlsx)",
@@ -1831,7 +1838,9 @@ class AccioApp(ctk.CTk):
                 prov = {"verified": False, "reasons": ["no key file given"]}
             else:
                 try:
-                    prov = provenance(read_design(kp), self.results, self._policy(), labels, design_id)
+                    d = read_design(kp)
+                    labels = translate_labels(labels, d)     # review codes (RV-0001) -> internal review IDs
+                    prov = provenance(d, self.results, self._policy(), labels, design_id)
                 except Exception as e:     # noqa: BLE001 - reported, never weighted
                     prov = {"verified": False, "reasons": [f"key file could not be read: {e}"]}
             if not prov["verified"]:

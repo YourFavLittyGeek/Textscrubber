@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.8.5 — reference-standard protocol, privacy and export safeguards (release candidate, not released; 2026-12-17)
+* Reviewer workbook: Protocol sheet (review_protocol); label columns accept 1 / 0 / I.
+* research.collect_labels counts indeterminate labels separately (never negative); `"8": "indeterminate"` is now indeterminate, not unrecognised.
+* Pseudonymous review codes (RV-0001, RV-0001-02) by default. Crosswalk sheet in the key file; read_design reads it, and translate_labels maps codes back. Unknown codes stay unmatched. MRN, accession and file names are not in the reviewer workbook; pseudonymous=False keeps 1.8.4 IDs.
+* First/last valid report dates come from date_key (chronological). Ambiguous, invalid and missing dates are counted and excluded from the endpoints. Report order uses the same key.
+* export_review raises ReviewExportError for a patient-level sample when any of these holds:
+  * no design;
+  * no results;
+  * no or invalid policy;
+  * the policy differs from the design's;
+  * the cohort fingerprint differs;
+  * a sampled report is not in the eligible cohort.
+
+  Report-level export is unchanged.
+* GUI: passes profile and de-identification option, translates codes on Load labels, shows indeterminate count, explains refusals.
+* Not changed: classification, scoring, thresholds, rules, extraction, duplicate detection, highest-class endpoint, 1.8.3 weighting, 1.8.4 grouping.
+
 ## 1.8.4 — longitudinal patient-level reference standard (release candidate, not released; 2026-12-17)
 * export_review(sample, path, design, results, policy): patient-level samples list all eligible reports per patient (Reports sheet, date order) and take one patient-level label per patient (Patient labels sheet); report annotations optional and never used as labels (label_column_problem).
 * Key file: Accio's stratum report and number of reports shown; design: review format.

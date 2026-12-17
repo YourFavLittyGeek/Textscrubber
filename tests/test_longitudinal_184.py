@@ -42,7 +42,7 @@ def build(tmp_path, policy="exclude_confirmed", picks=("p1b", "n1", "p2a", "p6b"
     sample = [by[s] for s in picks]
     per = {c: sum(r.classification == c for r in sample) for c in SCORE}
     d = sampling_design(res, sample, per, 1, "patient", policy)
-    path, key = export_review(sample, tmp_path / "review.xlsx", d, res, policy)
+    path, key = export_review(sample, tmp_path / "review.xlsx", d, res, policy, pseudonymous=False)
     return res, sample, d, path, key
 
 
@@ -55,7 +55,7 @@ def rows(path, sheet):
 def test_all_reports_grouped_in_date_order_and_blinded(tmp_path):
     res, sample, d, path, key = build(tmp_path)
     wb = load_workbook(path, read_only=True)
-    assert wb.sheetnames == ["Patient labels", "Reports", "About"]
+    assert wb.sheetnames == ["Patient labels", "Reports", "Protocol", "About"]
     reps = rows(path, "Reports")
     p1 = [r for r in reps if r["Review ID"] == "P1"]
     assert [r["Report ID"] for r in p1] == ["R:p1a", "R:p1b", "R:p1c", "R:p1d"]     # all 4, by date

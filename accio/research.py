@@ -91,6 +91,14 @@ def wilson(k, n, z=1.96):
     return p, max(0.0, c - m), min(1.0, c + m)
 
 
+INDETERMINATE_WORDS = {"i", "indeterminate", "insufficient", "not enough information", "unknown", "uncertain",
+                       "?", "nei", "unclear", "cannot tell"}
+
+
+def is_indeterminate(v) -> bool:
+    return str(v).strip().lower() in INDETERMINATE_WORDS
+
+
 def parse_label(v):
     s = str(v).strip().lower()
     if s in POSITIVE_WORDS:
@@ -210,23 +218,29 @@ def label_column_problem(header) -> str:
 def collect_labels(pairs):
     """pairs: (id, raw label). Returns (labels, info): ids normalised (norm_id); an id labelled both positive
     and negative is left out (never guessed); unrecognised / indeterminate labels are counted, never negative."""
-    labels, conflict, unknown, repeated = {}, set(), 0, 0
+    labels, conflict, unknown, repeated, indeterminate = {}, set(), 0, 0, set()
     for k, raw in pairs:
         k = norm_id(k)
         if not k or raw is None or str(raw).strip() == "":
             continue
         v = parse_label(raw)
         if v is None:
-            unknown += 1
+            if is_indeterminate(raw):
+                indeterminate.add(k)
+            else:
+                unknown += 1
             continue
         if k in labels:
             repeated += 1
             if labels[k] != v:
                 conflict.add(k)
         labels[k] = v
+    # an id marked indeterminate AND given a 1/0 elsewhere is a conflict too
+    conflict |= indeterminate & set(labels)
     for k in conflict:
-        labels.pop(k)
-    return labels, {"unrecognised": unknown, "conflicting": len(conflict), "repeated": repeated}
+        labels.pop(k, None)
+    return labels, {"unrecognised": unknown, "conflicting": len(conflict), "repeated": repeated,
+                    "indeterminate": len(indeterminate - conflict)}
 
 
 def sampling_design(results, sample, per_class, seed, unit, policy=DEFAULT_POLICY):
@@ -294,7 +308,27 @@ def read_design(key_path):
         elif len(row) > 1 and row[1] is not None:
             d.setdefault(str(row[0]), str(row[1]))
     d["sampled"], d["strata"] = sampled, strata
+    d["crosswalk"] = {}
+    if "Crosswalk" in wb.sheetnames:
+        rows = list(wb["Crosswalk"].iter_rows(values_only=True))
+        for row in rows[1:]:
+            shown, internal = row[0], row[1]
+            if shown and internal and not row[3]:          # patient rows; report rows carry a Report ID shown
+                d["crosswalk"][norm_id(shown)] = str(internal)
+            elif shown and internal and row[3] == shown:   # report-level sample: one row per report
+                d["crosswalk"][norm_id(shown)] = str(internal)
     return d
+
+
+def translate_labels(labels, design):
+    """Review codes shown to the reviewer (RV-0001) back to the internal review IDs, using the key file's
+    crosswalk. IDs that are not codes (older, non-pseudonymous workbooks) are kept as they are; a code that is
+    not in the crosswalk stays a code and is reported as an unmatched label."""
+    cw = design.get("crosswalk") or {}
+    out = {}
+    for k, v in labels.items():
+        out[cw.get(norm_id(k), k)] = v
+    return out
 
 
 def strata_rows(eligible_counts, sampled_counts, requested=None):

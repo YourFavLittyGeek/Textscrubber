@@ -94,7 +94,7 @@ def test_patient_endpoints_are_distinct():
 def test_conflicting_and_repeated_labels():
     labels, info = collect_labels([("00123", "yes"), ("123", "no"), ("7", "1"), ("7", "1"), ("8", "indeterminate")])
     assert labels == {"7": True}                        # 123 labelled both ways -> left out, never guessed
-    assert info == {"unrecognised": 1, "conflicting": 1, "repeated": 2}
+    assert info == {"unrecognised": 0, "conflicting": 1, "repeated": 2, "indeterminate": 1}   # 1.8.5: "indeterminate" is its own answer
 
 
 # --------------------------------------------------------------------------- #

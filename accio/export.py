@@ -523,110 +523,224 @@ def export_validation(val, profile, path):
     return path
 
 
-PATIENT_LABEL_COL = "Patient-level reference label (1 = yes, 0 = no)"
+PATIENT_LABEL_COL = "Patient-level reference label (1 = positive, 0 = negative, I = indeterminate)"
+REPORT_LABEL_COL = "Reviewer label (1 = positive, 0 = negative, I = indeterminate)"
 ANNOTATION_COL = "Report annotation (optional; NOT used as the patient label)"
 
 
-def export_review(sample, path, design=None, results=None, policy=None):
-    """Blinded review workbook. Nothing from Accio's answer (class, score, evidence) is written to it.
+class ReviewExportError(ValueError):
+    """A review workbook that would misrepresent the sample is refused rather than written."""
 
-    Report-level sample: one row per sampled report ("Review" sheet), labelled on its own.
-    Patient-level sample (1.8.4): one row per sampled patient on "Patient labels", where the expert gives ONE
-    longitudinal patient-level label, and every eligible report of that patient (same duplicate policy, in date
-    order) on "Reports", grouped under the same Review ID with an optional per-report annotation column that is
-    never read as the patient label. Earlier versions showed only the report Accio ranked highest, so the label
-    was a report-level judgement of a model-selected report. results/policy are needed to list all reports;
-    without them the patient's sampled report alone is shown (and the design records that)."""
-    from .eligibility import DEFAULT_POLICY, eligible
-    from .research import patient_key, review_id
+
+def review_protocol(profile=None, policy="", period=("", ""), unit="patient"):
+    """The adjudication protocol given to the reviewer (rows of [topic, text])."""
+    from .eligibility import POLICY_TEXT
+    target = getattr(profile, "name", "") or "the finding defined by the study protocol"
+    desc = getattr(profile, "description", "")
+    rows = [
+        ["What you are labelling",
+         "A PATIENT-LEVEL CONCLUSION FROM THE REPORTS SHOWN: whether the reports of this patient, read together, "
+         "document the target condition. It is a report-derived reference label. It is NOT an independent "
+         "clinical or imaging diagnosis: you are not re-reading images or the clinical record, and the label "
+         "cannot be better than what the reports say."
+         if unit == "patient" else
+         "A REPORT-LEVEL FINDING: whether this one report documents the target condition. It says nothing about "
+         "the patient's other reports or the true diagnosis."],
+        ["Target condition", target + (f" — {desc}" if desc else "")],
+        ["Positive (1)", "At least one report shown documents the target condition as present in this patient "
+         "(stated as present, probable or consistent with), and no later report shown states that it was wrong "
+         "(e.g. 'previously reported … not confirmed', 'artefact', 'corrected report')."],
+        ["Negative (0)", "The reports shown, read together, do not document the target condition, or document "
+         "it only as absent / excluded."],
+        ["Indeterminate (I)", "The reports are insufficient or contradictory and you cannot decide (e.g. only "
+         "'cannot exclude' or 'possible' wording, or reports contradict without resolution). Indeterminate is "
+         "never counted as negative: the patient is reported as having no usable label and cohort-weighted "
+         "estimates are withheld."],
+        ["Earlier positive, later negative", "A finding documented as present and later described as resolved, "
+         "treated or no longer visible is still POSITIVE (the patient had it). Only a later report that says the "
+         "earlier finding was NOT present (misread, artefact, corrected) makes it negative."],
+        ["Conflicting reports", "Use the most specific and most recent statement about whether the finding "
+         "existed; if they cannot be reconciled, use Indeterminate and explain in the notes."],
+        ["Documented vs confirmed", "Documented in a report is enough for Positive. Confirmation by pathology, "
+         "follow-up or another test is NOT required and is NOT checked; note it if a report mentions it."],
+        ["Reports shown", "Every report of the patient that Accio analysed and that is eligible under the "
+         f"duplicate policy ({policy}: {POLICY_TEXT.get(policy, '')})"
+         + (f", dated {period[0]} to {period[1]}" if period[0] else "")
+         + ". Reports outside this data set (other systems, other dates, duplicates left out) are not shown."],
+        ["Report annotations", "Optional per-report notes on the Reports sheet. They are never used as the "
+         "patient-level label."],
+        ["Blinding", "This workbook contains no Accio result. Do not open the separate key file."],
+    ]
+    return rows
+
+
+def export_review(sample, path, design=None, results=None, policy=None, *, profile=None, pseudonymous=True,
+                  deid=False):
+    """Blinded review workbook plus a separate key file. Nothing from Accio's answer is written to the workbook.
+
+    Patient-level samples (1.8.4) list EVERY eligible report of each sampled patient and take one patient-level
+    label. Since 1.8.5 this fails closed: it requires the sampling design, all analysed results and the policy,
+    checks that the design's unit, policy and cohort fingerprint match them and that every sampled patient is
+    in that cohort, and raises ReviewExportError otherwise (never a single-report "patient" workbook).
+    Report-level samples (design unit "report") need only the sample.
+
+    pseudonymous (default): the reviewer sees review codes (RV-0001, RV-0001-02) instead of MRN, accession,
+    file names or row numbers; the link to the real identifiers is the Crosswalk sheet of the key file. Report
+    text and dates are still shown (clinically necessary); deid=True applies Accio's rule-based text
+    de-identification to the report text (it cannot catch everything)."""
     from .dates import date_key
-    unit = (design or {}).get("Unit", "patient")
-    wb = Workbook()
-    ws = wb.active
+    from .eligibility import POLICY_TEXT, eligible
+    from .research import cohort_fingerprint, patient_key, review_id
+    if not design:
+        raise ReviewExportError("A review workbook needs the sampling design (sampling_design()).")
+    unit = design.get("Unit")
+    if unit not in ("patient", "report"):
+        raise ReviewExportError(f"Unknown sampling unit in the design: {unit!r}.")
+    if unit == "report":
+        policy = policy or design.get("Policy")    # report-level: one report per row, nothing is grouped
     grouped = None
     if unit == "patient":
-        pool = eligible(results, policy or DEFAULT_POLICY) if results is not None else list(sample)
+        if results is None:
+            raise ReviewExportError("A patient-level review needs all analysed results, so that every eligible "
+                                    "report of each sampled patient can be shown.")
+        if not policy or policy not in POLICY_TEXT:
+            raise ReviewExportError("A patient-level review needs the duplicate policy of the analysis "
+                                    "(it decides which of each patient's reports are shown).")
+        if design.get("Policy") != policy:
+            raise ReviewExportError(f"The sample was drawn under policy {design.get('Policy')!r}, "
+                                    f"not {policy!r}.")
+        if design.get("Cohort fingerprint") != cohort_fingerprint(results, unit, policy):
+            raise ReviewExportError("The results supplied are not the cohort the sample was drawn from "
+                                    "(cohort fingerprint differs).")
+        pool = eligible(results, policy)
+        pool_ids = {id(r) for r in pool}
+        stray = [r for r in sample if id(r) not in pool_ids]
+        if stray:
+            raise ReviewExportError(f"{len(stray)} sampled reports are not eligible reports of the supplied "
+                                    "cohort under this policy.")
         grouped = {}
         for r in pool:
             grouped.setdefault(patient_key(r), []).append(r)
-        for r in sample:                       # a sampled unit always has at least its own report
-            grouped.setdefault(patient_key(r), [r])
         for k in grouped:
             grouped[k].sort(key=lambda r: (date_key(r.meta.get("Report date", "")) == "",
                                            date_key(r.meta.get("Report date", "")), r.source or r.report_id))
+    if deid:
+        from .deid import deidentify
+    text_of = (lambda r: deidentify(r.text)[0]) if deid else (lambda r: r.text)
+
+    # identifiers the reviewer sees
+    def rcode(i):
+        return f"RV-{i:04d}" if pseudonymous else None
+    crosswalk = []
+    wb = Workbook()
+    ws = wb.active
+    if grouped is not None:
         ws.title = "Patient labels"
-        _header(ws, ["Review #", "Review ID", "MRN", "Reports to review", "First report date", "Last report date",
-                     PATIENT_LABEL_COL, "Reviewer notes"], [9, 26, 16, 10, 14, 14, 22, 50])
+        cols = ["Review #", "Review ID"] + ([] if pseudonymous else ["MRN"]) + [
+            "Reports to review", "First valid report date", "Last valid report date", "Reports without a valid date",
+            PATIENT_LABEL_COL, "Reviewer notes"]
+        _header(ws, cols, [9, 26] + ([] if pseudonymous else [16]) + [10, 14, 14, 12, 26, 50])
+        rs_rows = []
         for i, r in enumerate(sample, 1):
             reps = grouped[patient_key(r)]
-            dates = [x.meta.get("Report date", "") for x in reps if x.meta.get("Report date", "")]
-            _append(ws, [i, review_id(r, unit), r.meta.get("MRN", ""), len(reps), min(dates, default=""),
-                         max(dates, default=""), "", ""])
-        rs = wb.create_sheet("Reports")
-        _header(rs, ["Review #", "Review ID", "Report", "Report ID", "Report date", "Accession", "Exam",
-                     "Report text", ANNOTATION_COL], [9, 26, 8, 26, 13, 16, 18, 100, 22])
-        for i, r in enumerate(sample, 1):
-            reps = grouped[patient_key(r)]
+            keys = [date_key(x.meta.get("Report date", "")) for x in reps]
+            valid = sorted(k[:10] for k in keys if k)
+            shown_id = rcode(i) or review_id(r, unit)
+            crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
+                              "MRN": r.meta.get("MRN", ""), "Report ID shown": "", "Report": ""})
+            _append(ws, [i, shown_id] + ([] if pseudonymous else [r.meta.get("MRN", "")]) + [
+                len(reps), valid[0] if valid else "", valid[-1] if valid else "", sum(1 for k in keys if not k),
+                "", ""])
             for j, x in enumerate(reps, 1):
-                _append(rs, [i, review_id(r, unit), f"{j} of {len(reps)}", review_id(x, "report"),
-                             x.meta.get("Report date", ""), x.meta.get("Accession", ""), x.meta.get("Exam", ""),
-                             x.text[:MAX_CELL], ""])
-                for c in rs[rs._current_row]:
-                    c.alignment = Alignment(vertical="top", wrap_text=True)
+                rep_id = f"{shown_id}-{j:02d}" if pseudonymous else review_id(x, "report")
+                crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
+                                  "MRN": x.meta.get("MRN", ""), "Report ID shown": rep_id,
+                                  "Report": review_id(x, "report"), "Accession": x.meta.get("Accession", "")})
+                k = date_key(x.meta.get("Report date", ""))
+                rs_rows.append([i, shown_id, f"{j} of {len(reps)}", rep_id,
+                                k[:10] if k else "", x.meta.get("Date status", "") if not k else "",
+                                *([] if pseudonymous else [x.meta.get("Accession", "")]),
+                                x.meta.get("Exam", ""), text_of(x)[:MAX_CELL], ""])
+        rs = wb.create_sheet("Reports")
+        _header(rs, ["Review #", "Review ID", "Report", "Report ID", "Report date (valid)", "Date problem",
+                     *([] if pseudonymous else ["Accession"]), "Exam", "Report text", ANNOTATION_COL],
+                [9, 14, 8, 16, 13, 20] + ([] if pseudonymous else [16]) + [18, 100, 22])
+        for row in rs_rows:
+            _append(rs, row)
+            for c in rs[rs._current_row]:
+                c.alignment = Alignment(vertical="top", wrap_text=True)
     else:
         ws.title = "Review"
-        _header(ws, ["Review #", "Review ID", "MRN", "Accession", "Report date", "Report text",
-                     "Reviewer label (1 = yes, 0 = no)", "Reviewer notes"], [9, 24, 16, 16, 13, 100, 16, 40])
+        _header(ws, ["Review #", "Review ID"] + ([] if pseudonymous else ["MRN", "Accession"]) + [
+            "Report date", "Report text", REPORT_LABEL_COL, "Reviewer notes"],
+            [9, 24] + ([] if pseudonymous else [16, 16]) + [13, 100, 20, 40])
         for i, r in enumerate(sample, 1):
-            _append(ws, [i, review_id(r, unit), r.meta.get("MRN", ""), r.meta.get("Accession", ""),
-                       r.meta.get("Report date", ""), r.text[:MAX_CELL], "", ""])
+            shown_id = rcode(i) or review_id(r, unit)
+            crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
+                              "MRN": r.meta.get("MRN", ""), "Report ID shown": shown_id,
+                              "Report": review_id(r, "report"), "Accession": r.meta.get("Accession", "")})
+            k = date_key(r.meta.get("Report date", ""))
+            _append(ws, [i, shown_id] + ([] if pseudonymous else [r.meta.get("MRN", ""), r.meta.get("Accession", "")])
+                    + [k[:10] if k else "", text_of(r)[:MAX_CELL], "", ""])
             for c in ws[ws._current_row]:
                 c.alignment = Alignment(vertical="top", wrap_text=True)
-    if design is not None:
-        design["Review format"] = (
-            "longitudinal: all eligible reports of each sampled patient, one patient-level label"
-            if grouped is not None and results is not None else
-            "single report per sampled patient (all reports not supplied)" if grouped is not None else
-            "one report per sampled report")
-    if design:
-        ab = wb.create_sheet("About")
-        _append(ab, ["Design ID", design["Design ID"]])
-        _append(ab, ["Match labels on", "Review ID"])
-        if grouped is not None:
-            _append(ab, ["How to label", "Read every report of the patient on the Reports sheet, then give ONE "
-                         "label per patient on the Patient labels sheet. Report annotations are optional and are "
-                         "not used as the patient label. Do not change Review IDs."])
-        else:
-            _append(ab, ["Note", "Fill the label column on the Review sheet; do not change Review IDs."])
+    period = ("", "")
+    if grouped is not None:
+        ks = sorted(k[:10] for rs_ in grouped.values() for x in rs_ for k in [date_key(x.meta.get("Report date", ""))]
+                    if k)
+        period = (ks[0], ks[-1]) if ks else ("", "")
+    design["Review format"] = ("longitudinal: all eligible reports of each sampled patient, one patient-level label"
+                               if grouped is not None else "one report per sampled report")
+    design["Reviewer identifiers"] = ("pseudonymous review codes (crosswalk in key file)" if pseudonymous
+                                      else "MRN / source shown to reviewer")
+    design["Report text"] = "rule-based de-identified" if deid else "as written"
+    pr = wb.create_sheet("Protocol")
+    _header(pr, ["Topic", "Instruction"], [30, 120])
+    for row in review_protocol(profile, policy or design.get("Policy", ""), period, unit):
+        _append(pr, row)
+        for c in pr[pr._current_row]:
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+    ab = wb.create_sheet("About")
+    _append(ab, ["Design ID", design["Design ID"]])
+    _append(ab, ["Match labels on", "Review ID"])
+    _append(ab, ["How to label", "Follow the Protocol sheet. " + (
+        "Read every report of the patient on the Reports sheet, then give ONE label per patient on the Patient "
+        "labels sheet (1, 0 or I)." if grouped is not None else "Give one label per report (1, 0 or I).")
+        + " Do not change Review IDs."])
     wb.save(path)
-    # Accio's answers go to a SEPARATE file: a hidden sheet in the reviewer's workbook can be un-hidden with
-    # one right-click, which would unblind the reviewer. (Validation does not need the key: it re-matches
-    # labels to the current results by MRN/accession.)
+    # Accio's answers and the identity crosswalk go to a SEPARATE file: a hidden sheet in the reviewer's
+    # workbook can be un-hidden with one right-click, which would unblind the reviewer.
     from pathlib import Path
     p = Path(path)
     key_path = p.with_name(p.stem + " - Accio key (do not share).xlsx")
     kb = Workbook()
     key = kb.active
     key.title = "Accio key"
-    _header(key, ["Review #", "Review ID", "MRN", "Accession", "Accio classification", "Score",
-                  "Accio's highest-ranked report (stratum)", "Reports shown to reviewer"], [9, 24, 16, 16, 18, 8, 26, 10])
+    _header(key, ["Review #", "Review ID shown", "Review ID", "MRN", "Accession", "Accio classification", "Score",
+                  "Accio's highest-ranked report (stratum)", "Reports shown to reviewer"],
+            [9, 14, 24, 16, 16, 18, 8, 26, 10])
     for i, r in enumerate(sample, 1):
         shown_n = len(grouped[patient_key(r)]) if grouped is not None else 1
-        _append(key, [i, review_id(r, unit), r.meta.get("MRN", ""), r.meta.get("Accession", ""), r.classification,
-                      r.score, review_id(r, "report"), shown_n])
-    if design:
-        ds = kb.create_sheet("Sampling design")
-        for k, v in design.items():
-            if k not in ("strata", "sampled"):
-                _append(ds, [k, str(v)])
-        _append(ds, [])
-        cols = list(design["strata"][0].keys())
-        _header(ds, cols, [22, 10, 10, 10, 20, 16])
-        for row in design["strata"]:
-            _append(ds, [round(v, 4) if isinstance(v, float) else ("—" if v is None else v) for v in row.values()])
-        _append(ds, [])
-        for rid in design.get("sampled", []):
-            _append(ds, ["Sampled review ID", rid])
+        _append(key, [i, rcode(i) or review_id(r, unit), review_id(r, unit), r.meta.get("MRN", ""),
+                      r.meta.get("Accession", ""), r.classification, r.score, review_id(r, "report"), shown_n])
+    cw = kb.create_sheet("Crosswalk")
+    _header(cw, ["Review ID shown", "Review ID", "MRN", "Report ID shown", "Report", "Accession"],
+            [14, 26, 16, 16, 30, 16])
+    for row in crosswalk:
+        _append(cw, [row.get(k, "") for k in ("Review ID shown", "Review ID", "MRN", "Report ID shown", "Report",
+                                               "Accession")])
+    ds = kb.create_sheet("Sampling design")
+    for k, v in design.items():
+        if k not in ("strata", "sampled"):
+            _append(ds, [k, str(v)])
+    _append(ds, [])
+    cols = list(design["strata"][0].keys())
+    _header(ds, cols, [22, 10, 10, 10, 20, 16])
+    for row in design["strata"]:
+        _append(ds, [round(v, 4) if isinstance(v, float) else ("—" if v is None else v) for v in row.values()])
+    _append(ds, [])
+    for rid in design.get("sampled", []):
+        _append(ds, ["Sampled review ID", rid])
     kb.save(key_path)
     return path, key_path
 
