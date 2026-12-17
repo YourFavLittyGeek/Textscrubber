@@ -491,14 +491,15 @@ def strata_rows(eligible_counts, sampled_counts, requested=None):
             for c in RANK]
 
 
-def provenance(design, results, policy, labels, labels_design_id=""):
-    """Everything validate() needs to decide on weighting, from a key file's design (read_design)."""
-    ok, reasons, info = verify_design(design, results, policy, labels, labels_design_id)
+def provenance(design, results, policy, labels, labels_design_id="", states=None):
+    """Everything validate() needs to decide on weighting, from a key file's design (read_design).
+    states (collect_label_states, translated): splits 'without a label' into indeterminate / invalid / missing."""
+    ok, reasons, info = verify_design(design, results, policy, labels, labels_design_id, states)
     return {"verified": ok, "reasons": reasons, "info": info, "Design ID": design.get("Design ID"),
             "unit": design.get("Unit"), "strata": design.get("strata", [])}
 
 
-def verify_design(design, results, policy, labels, labels_design_id=""):
+def verify_design(design, results, policy, labels, labels_design_id="", states=None):
     """Check that labels come from THIS review sample of THIS cohort. Returns (verified, reasons, info)."""
     reasons = []
     unit = design.get("Unit", "")
@@ -521,13 +522,20 @@ def verify_design(design, results, policy, labels, labels_design_id=""):
     lab = {norm_id(k) for k in labels}
     info = {"Sampled cases": len(sampled), "Labelled sampled cases": len(sampled & lab),
             "Sampled cases without a label": len(sampled - lab), "Labels not in the sample": len(lab - sampled)}
+    if states is not None:                     # why a sampled unit has no positive/negative label
+        ind = {norm_id(k) for k in states.get("indeterminate", ())}
+        inv = {norm_id(k) for k in states.get("conflicting", ())} | {norm_id(k) for k in states.get("unrecognised", ())}
+        no_pn = sampled - lab
+        info["Sampled units labelled indeterminate"] = len(no_pn & ind)
+        info["Sampled units with an invalid answer"] = len((no_pn & inv) - ind)
+        info["Sampled units with no answer (missing)"] = len(no_pn - ind - inv)
     if lab - sampled:
         reasons.append(f"{len(lab - sampled)} labels are for cases that were not sampled")
     return not reasons, reasons, info
 
 
 def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", provenance=None,
-             weighting=DESIGN_WEIGHTED):
+             weighting=DESIGN_WEIGHTED, states=None):
     """Validation at two operating points plus a score-cut-off table and error list. Cohort-weighted
     estimates are computed only when design is DESIGN_ACCIO AND provenance (from verify_design) is verified;
     a declared but unverified design gives unweighted results only."""
@@ -561,8 +569,11 @@ def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", prov
             out["weighted_note"] = (f"Not weighted: labels matched by {key} ({UNIT_OF_KEY[key]} level) but the "
                                     f"sample was drawn by {prov['unit']}.")
         else:
+            ind = None
+            if states is not None:             # sampled units the reviewer called indeterminate, by stratum
+                ind = match_labels(results, {k: True for k in states.get("indeterminate", ())}, key, policy)
             out.update(sampling_weighted(results, matched, unit, prov.get("strata"), policy=policy,
-                                         method=weighting))
+                                         method=weighting, indeterminate=ind))
             out["weighted"] = "strict_w" in out
         out["design"] = design + f" — verified (design {prov.get('Design ID', '')})"
     elif design == DESIGN_ACCIO and prov.get("verified"):
@@ -584,10 +595,31 @@ def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", prov
     if len(matched) < len(labels):
         out["warnings"].append(f"{len(labels) - len(matched)} labels did not match any eligible {key} "
                                "(unmatched labels).")
-    if prov.get("info", {}).get("Sampled cases without a label"):
-        out["warnings"].append(f"{prov['info']['Sampled cases without a label']} sampled cases have no label "
-                               "(unmatched sampled cases).")
+    pinfo = prov.get("info", {})
+    if pinfo.get("Sampled cases without a label"):
+        if "Sampled units labelled indeterminate" in pinfo:
+            out["warnings"].append(
+                f"{pinfo['Sampled cases without a label']} sampled units have no positive/negative label: "
+                f"{pinfo['Sampled units labelled indeterminate']} indeterminate, "
+                f"{pinfo['Sampled units with no answer (missing)']} missing (no answer), "
+                f"{pinfo['Sampled units with an invalid answer']} invalid (unmatched sampled cases). None of them is "
+                "counted as negative.")
+        else:
+            out["warnings"].append(f"{pinfo['Sampled cases without a label']} sampled cases have no positive/"
+                                   "negative label (unmatched sampled cases: missing, indeterminate or invalid; "
+                                   "not counted as negative).")
     out["unmatched labels"] = len(labels) - len(matched)
+    if states is not None:
+        n_pos = sum(1 for v in labels.values() if v)
+        out["label counts"] = {
+            "Positive": n_pos, "Negative": len(labels) - n_pos,
+            "Indeterminate": len(states.get("indeterminate", ())),
+            "Invalid (conflicting or unrecognised)": len(states.get("conflicting", ())) + len(states.get("unrecognised", ())),
+            "Missing (sampled, no answer)": pinfo.get("Sampled units with no answer (missing)", "not known (no design)")}
+        out["label counts note"] = ("Positive and negative labels enter the estimates. Indeterminate, invalid and "
+                                    "missing answers are reported here and never counted as negative; when any "
+                                    "sampled unit lacks a positive/negative label, design-weighted estimates are "
+                                    "withheld.")
     return out
 
 
@@ -657,7 +689,7 @@ def _weighted_table(rows, positive):
 
 
 def sampling_weighted(results, matched, unit, strata=None, reps=1000, seed=2026, policy=DEFAULT_POLICY,
-                      method=DESIGN_WEIGHTED):
+                      method=DESIGN_WEIGHTED, indeterminate=None):
     """Cohort estimates from a sample stratified by Accio class, in the unit that was SAMPLED.
 
     unit: 'patient' or 'report' (from the verified design; never guessed from the label column).
@@ -694,14 +726,25 @@ def sampling_weighted(results, matched, unit, strata=None, reps=1000, seed=2026,
     if any(v < 0 for v in missing.values()):
         info["weighted_note"] = "Not weighted: more labelled units than sampled units in a stratum."
         return info
+    ind = {c: 0 for c in RANK}
+    for r, _t in (indeterminate or []):
+        ind[r.classification] += 1
+    info["indeterminate"] = ind
     absent = [c for c in RANK if N[c] and not by[c]]
     if absent:
-        info["weighted_note"] = "Not weighted: no labelled " + " / ".join(absent) + " cases."
+        info["weighted_note"] = "Not weighted: no labelled " + " / ".join(
+            c + (f" cases ({ind[c]} sampled {c} {unit}s were labelled indeterminate)" if ind[c] else " cases")
+            for c in absent) + "."
         return info
     if any(missing.values()) and method == DESIGN_WEIGHTED:
-        info["weighted_note"] = ("Not weighted: " + ", ".join(f"{missing[c]} of {sampled[c]} sampled {c}"
-                                                            for c in RANK if missing[c])
-                                 + f" {unit}s have no label. Design weights need every sampled unit labelled; "
+        def why(c):
+            if indeterminate is None:
+                return f"{missing[c]} of {sampled[c]} sampled {c}"
+            return (f"{missing[c]} of {sampled[c]} sampled {c} ({min(ind[c], missing[c])} indeterminate, "
+                    f"{max(missing[c] - ind[c], 0)} missing or invalid)")
+        info["weighted_note"] = ("Not weighted: " + ", ".join(why(c) for c in RANK if missing[c])
+                                 + f" {unit}s have no label (no positive/negative answer). Design weights need every sampled "
+                                 "unit labelled 1 or 0 (indeterminate is not negative and cannot be filled in); "
                                  "results below are unweighted and describe the labelled cases only.")
         return info
     if method == DESIGN_WEIGHTED:

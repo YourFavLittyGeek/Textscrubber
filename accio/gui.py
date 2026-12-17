@@ -1902,14 +1902,17 @@ class AccioApp(ctk.CTk):
                     except KeyMismatchError as e:
                         return refuse(f"{e}")
                     key_design = d
-                    prov = provenance(d, self.results, self._policy(), labels, design_id)
+                    prov = provenance(d, self.results, self._policy(), labels, design_id, states)
             if design == DESIGN_ACCIO and not prov["verified"]:
                 messagebox.showwarning(APP_NAME, "The labels could not be verified as Accio's review sample of "
                                        "this analysis:\n\n• " + "\n• ".join(prov["reasons"]) +
                                        "\n\nResults will be shown unweighted (labelled cases only).")
             if design != DESIGN_ACCIO:
                 prov = None
-        self.val = validate(self.results, labels, key, self._policy(), design, prov)
+        if states is None:
+            states = {"labels": dict(labels), "indeterminate": set(), "conflicting": set(), "unrecognised": set(),
+                      "repeated": 0}
+        self.val = validate(self.results, labels, key, self._policy(), design, prov, states=states)
         self.val["unknown"] = unknown
         self.labels1 = labels
         # reviewer 1 as loaded: the second reviewer is verified against the SAME key and units
@@ -1944,11 +1947,20 @@ class AccioApp(ctk.CTk):
                                      + (f" · {self.val['unknown']} labels not recognised (left out)"
                                         if self.val.get("unknown") else "")
                                      + f" · {len(self.val['errors'])} disagreements to review"
+                                     + self._label_counts_text()
                                      + ("\nCorrected for the stratified sample: estimates for the whole cohort "
                                         "(counts = estimated cases; 95 % CI by bootstrap)." if weighted else
                                         ("\n" + self.val["weighted_note"] if self.val.get("weighted_note")
                                          and self.val_w.get() else ""))
                                      + self._ir_text())
+
+    def _label_counts_text(self):
+        lc = (self.val or {}).get("label counts")
+        if not lc:
+            return ""
+        return "\nReference labels: " + " · ".join(f"{v} {k.split(' (')[0].lower()}" for k, v in lc.items()
+                                                    if not isinstance(v, str)) + (
+            "" if isinstance(lc.get("Missing (sampled, no answer)"), int) else " · missing: not known (no design)")
 
     def _ir_text(self):
         ir = self.val.get("inter_rater") if self.val else None

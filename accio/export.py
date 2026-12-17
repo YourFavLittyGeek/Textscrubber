@@ -557,18 +557,28 @@ def export_validation(val, profile, path):
     elif val.get("weighted_note"):
         _append(ws, ["Corrected for sampling", val["weighted_note"]])
     _append(ws, [])
+    if val.get("label counts"):
+        _append(ws, ["Reference labels", "Count"])
+        for c in ws[ws._current_row]:
+            c.fill, c.font = HEAD_FILL, HEAD_FONT
+        for k_, v_ in val["label counts"].items():
+            _append(ws, [k_, v_])
+        _append(ws, ["", val.get("label counts note", "")])
+        _append(ws, [])
     _append(ws, ["Weighting performed", "yes" if val.get("weighted") else "no"])
     for label_, k_ in (("Eligible reports", "eligible reports"), ("Eligible patient units", "eligible patient units"),
                        ("Unmatched labels", "unmatched labels")):
         if k_ in val:
             _append(ws, [label_, val[k_]])
     if val.get("sampled"):
-        _append(ws, ["Accio class (stratum)", "Eligible units", "Sampled units", "Labelled sampled units",
-                     "Sampled units without a label", "Weight"])
+        ind = val.get("indeterminate") or {}
+        _append(ws, ["Accio class (stratum)", "Eligible units", "Sampled units", "Labelled 1/0",
+                     "Sampled without a 1/0 label", "of which indeterminate", "Weight"])
         for c in ws[ws._current_row]:
             c.fill, c.font = HEAD_FILL, HEAD_FONT
         for c in ("Likely", "Possible", "Unlikely"):
             _append(ws, [c, val["cohort"][c], val["sampled"][c], val["labelled"][c], val["missing"][c],
+                         ind.get(c, "not known") if ind else "not known",
                          round(val["weights"][c], 4) if val.get("weights") else "not weighted"])
     if val.get("unit"):
         _append(ws, [])
