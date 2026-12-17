@@ -18,10 +18,10 @@ import customtkinter as ctk
 
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
-from .export import (ReviewExportError, ReviewExportIncomplete, export, export_review, export_validation,
-                     key_path_for)
+from .export import (ReviewExportError, ReviewExportIncomplete, export, export_adjudication, export_review,
+                     export_validation, key_path_for)
 from .pipeline import guard_incomplete, prepare_reports
-from .research import (DESIGNS, collect_labels, inter_rater, label_column_problem, learn_weights, parse_label,
+from .research import (DESIGNS, collect_label_states, inter_rater, label_column_problem, learn_weights, parse_label,
                        review_sample, sampling_design,
                        sha256_file, validate)
 from .project import AUTOSAVE_NAME, load_project, save_project
@@ -1011,13 +1011,28 @@ class LabelsDialog(ctk.CTkToplevel):
             self.conflicts, self.repeated = 0, 0
             return {}, 0
         ii, li = self.header.index(self.id_col.get()), self.header.index(self.lab_col.get())
-        labels, info = collect_labels(((_fmt(r[ii]) if ii < len(r) else ""),
-                                       (_fmt(r[li]) if li < len(r) and r[li] is not None else None))
-                                      for r in self.rows)
-        unknown = info["unrecognised"]
-        self.conflicts, self.repeated = info["conflicting"], info["repeated"]
-        self.indeterminate = info["indeterminate"]
+        self.states = collect_label_states(((_fmt(r[ii]) if ii < len(r) else ""),
+                                            (_fmt(r[li]) if li < len(r) and r[li] is not None else None))
+                                           for r in self.rows)
+        labels = self.states["labels"]
+        unknown = len(self.states["unrecognised"])
+        self.conflicts, self.repeated = len(self.states["conflicting"]), self.states["repeated"]
+        self.indeterminate = len(self.states["indeterminate"])
         return labels, unknown
+
+    def workbook_info(self):
+        """What the label import needs to verify the workbook: its Design ID, mapping digest, EVERY ID in the
+        chosen ID column (labelled or not) and the reviewer's notes by ID."""
+        from .ingest import _fmt
+        from .research import MAPPING_DIGEST, norm_id
+        ii = self.header.index(self.id_col.get())
+        low = [h.lower() for h in self.header]
+        ni = next((i for i, h in enumerate(low) if h == "reviewer notes"), None)
+        ids = [_fmt(r[ii]) for r in self.rows if ii < len(r) and r[ii] not in (None, "")]
+        notes = {norm_id(_fmt(r[ii])): _fmt(r[ni]) for r in self.rows
+                 if ni is not None and ii < len(r) and ni < len(r) and r[ii] not in (None, "") and r[ni]}
+        return {"Design ID": self.design_id, MAPPING_DIGEST: getattr(self, "mapping_digest", ""), "ids": ids,
+                "notes": notes}
 
     def _count(self):
         labels, unknown = self._collect()
@@ -1037,13 +1052,9 @@ class LabelsDialog(ctk.CTkToplevel):
         if not labels:
             self.info.configure(text="No usable labels found — check the columns.", text_color=_t("bad"))
             return
-        if self.on_done.__name__ == "_labels_loaded":
-            from .ingest import _fmt
-            from .research import MAPPING_DIGEST
-            ii = self.header.index(self.id_col.get())
-            workbook = {"Design ID": self.design_id, MAPPING_DIGEST: getattr(self, "mapping_digest", ""),
-                        "ids": [_fmt(r[ii]) for r in self.rows if ii < len(r) and r[ii] not in (None, "")]}
-            self.on_done(labels, self.key.get(), unknown, self.design.get(), self.design_id, workbook=workbook)
+        if self.on_done.__name__ in ("_labels_loaded", "_rater2_loaded"):
+            self.on_done(labels, self.key.get(), unknown, self.design.get(), self.design_id,
+                         workbook=self.workbook_info(), states=self.states)
         else:
             self.on_done(labels, self.key.get(), unknown)
         self.destroy()
@@ -1746,6 +1757,9 @@ class AccioApp(ctk.CTk):
         ghost_button(bb, "Load labels…", self.load_labels).pack(side="left")
         self.rater2_btn = ghost_button(bb, "Load second reviewer…", self.load_second_rater, state="disabled")
         self.rater2_btn.pack(side="left", padx=8)
+        self.adjud_btn = ghost_button(bb, "Disagreements for adjudication…", self.save_adjudication,
+                                      state="disabled")
+        self.adjud_btn.pack(side="left", padx=(0, 8))
         self.learn_btn = ghost_button(bb, "Learn weights → new profile", self.learn_profile, state="disabled")
         self.learn_btn.pack(side="left")
 
@@ -1851,15 +1865,15 @@ class AccioApp(ctk.CTk):
         v = (getattr(self, "run_info", None) or {}).get("Duplicate policy (research analyses)", DEFAULT_POLICY)
         return v if v in POLICIES else DEFAULT_POLICY
 
-    def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id="", workbook=None):
+    def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id="", workbook=None, states=None):
         """Labels from a reviewer workbook. A workbook with review codes (mapping digest on its About sheet) is
         only accepted with ITS key file (translate_verified); otherwise the import is refused and nothing -
         labels, validation results, saved files - changes."""
         from .research import (DESIGN_ACCIO, MAPPING_DIGEST, KeyMismatchError, provenance, read_design,
-                               translate_verified)
+                               translate_states, translate_verified)
         workbook = workbook or {}
         coded = bool(workbook.get(MAPPING_DIGEST))
-        prov = None
+        prov, key_design = None, None
 
         def refuse(why):
             messagebox.showerror(APP_NAME, "The labels were NOT loaded; nothing was changed.\n\n" + why)
@@ -1883,8 +1897,11 @@ class AccioApp(ctk.CTk):
                 if d is not None:
                     try:
                         labels = translate_verified(labels, d, {**workbook, "Design ID": design_id})
+                        states = translate_states(states, d, {**workbook, "Design ID": design_id}) if states \
+                            else None
                     except KeyMismatchError as e:
                         return refuse(f"{e}")
+                    key_design = d
                     prov = provenance(d, self.results, self._policy(), labels, design_id)
             if design == DESIGN_ACCIO and not prov["verified"]:
                 messagebox.showwarning(APP_NAME, "The labels could not be verified as Accio's review sample of "
@@ -1895,6 +1912,11 @@ class AccioApp(ctk.CTk):
         self.val = validate(self.results, labels, key, self._policy(), design, prov)
         self.val["unknown"] = unknown
         self.labels1 = labels
+        # reviewer 1 as loaded: the second reviewer is verified against the SAME key and units
+        self.rater1 = {"key": key, "key_design": key_design, "design_id": design_id, "coded": coded,
+                       "workbook": workbook, "states": states or {"labels": dict(labels), "indeterminate": set(),
+                                                                  "conflicting": set(), "unrecognised": set(),
+                                                                  "repeated": 0}}
         self.val_save_btn.configure(state="normal")
         self.rater2_btn.configure(state="normal")
         self.learn_btn.configure(state="normal")
@@ -1932,20 +1954,96 @@ class AccioApp(ctk.CTk):
         ir = self.val.get("inter_rater") if self.val else None
         if not ir:
             return ""
-        k = next((v for n, v in ir.items() if n.startswith("Reviewer 1 vs")), float("nan"))
-        return f"\nInter-rater: {ir['n']} reports labelled by both · κ = " + ("—" if k != k else f"{k:.2f}")
+        if "table" not in ir:
+            k = next((v for n, v in ir.items() if n.startswith("Reviewer 1 vs")), float("nan"))
+            return f"\nInter-rater: {ir['n']} reports labelled by both · κ = " + ("—" if k != k else f"{k:.2f}")
+        k3, k2 = ir["3-category kappa"][0], ir["binary kappa"][0]
+        f = lambda v: "—" if v != v else f"{v:.2f}"
+        return (f"\nInter-rater ({ir['units']} units): {ir['3-category n']} answered by both · 3-category κ = "
+                f"{f(k3)} · binary κ = {f(k2)} (n = {ir['binary n (both positive or negative)']}) · missing "
+                f"R1 {ir['Missing labels (reviewer 1)']}, R2 {ir['Missing labels (reviewer 2)']} · "
+                f"{len(ir['disagreements'])} for adjudication")
 
     def load_second_rater(self):
         p = filedialog.askopenfilename(title="Second reviewer's labels", filetypes=[("Spreadsheets", "*.xlsx *.csv")])
         if p:
             LabelsDialog(self, p, self._rater2_loaded)
 
-    def _rater2_loaded(self, labels, key, unknown):
-        if key != self.val["key"]:
-            return messagebox.showwarning(APP_NAME, f"Match both reviewers by the same identifier "
-                                                    f"({self.val['key']}).")
-        self.val["inter_rater"] = inter_rater(self.results, self.labels1, labels, key, self._policy())
+    def _rater2_loaded(self, labels, key, unknown, design="Unknown", design_id="", workbook=None, states=None):
+        """Second reviewer: accepted only through the same verified identity path as reviewer 1 (same key file,
+        same Design ID and review mapping), compared over the design's review units by internal ID."""
+        from .research import (KeyMismatchError, MAPPING_DIGEST, norm_id, rater_agreement, translate_states)
+        r1 = self.__dict__.get("rater1")
+
+        def refuse(why):
+            messagebox.showerror(APP_NAME, "The second reviewer's labels were NOT compared; nothing was "
+                                           "changed.\n\n" + why)
+        if not r1 or not self.val:
+            return refuse("Load the first reviewer's labels first.")
+        workbook = workbook or {}
+        if key != r1["key"]:
+            return refuse(f"Match both reviewers by the same identifier ({r1['key']}).")
+        states = states or {"labels": dict(labels), "indeterminate": set(), "conflicting": set(),
+                            "unrecognised": set(), "repeated": 0}
+        coded2 = bool(workbook.get(MAPPING_DIGEST))
+        if r1["coded"] != coded2:
+            return refuse("One workbook shows review codes and the other does not: they are not two copies of "
+                          "the same review sample.")
+        if (r1["design_id"] or design_id) and design_id != r1["design_id"]:
+            return refuse(f"The second workbook belongs to design {design_id or '(none)'}, the first to "
+                          f"{r1['design_id'] or '(none)'}.")
+        ids2 = [norm_id(x) for x in workbook.get("ids", [])]
+        if len(ids2) != len(set(ids2)):
+            return refuse("The second workbook lists a review ID more than once.")
+        if r1["key_design"] is not None:
+            try:                               # the key of reviewer 1 must also be the key of this workbook
+                states = translate_states(states, r1["key_design"], {**workbook, "Design ID": design_id})
+            except KeyMismatchError as e:
+                return refuse(str(e))
+            units = list(r1["key_design"].get("sampled", []))
+        elif r1["coded"]:
+            return refuse("The first reviewer's labels were loaded without a verified key file.")
+        else:                                  # legacy MRN workbooks: the units are the IDs listed in both
+            ids1 = [norm_id(x) for x in r1["workbook"].get("ids", [])]
+            if set(ids1) != set(ids2):
+                return refuse(f"The two workbooks list different review IDs ({len(set(ids1) - set(ids2))} only in "
+                              f"the first, {len(set(ids2) - set(ids1))} only in the second).")
+            units = ids1 or sorted(set(r1["states"]["labels"]) | set(states["labels"]))
+        ag = rater_agreement(r1["states"], states, units)
+        # Accio vs each reviewer (binary, units both reviewers labelled 1/0), as before
+        old = inter_rater(self.results, r1["states"]["labels"], states["labels"], key, self._policy())
+        ag["accio"] = {k: v for k, v in old.items() if k.startswith("Accio")}
+        ag["notes2"], ag["notes1"] = workbook.get("notes", {}), (r1["workbook"] or {}).get("notes", {})
+        self.val["inter_rater"] = ag
+        self.rater2_states = states
+        btn = self.__dict__.get("adjud_btn")     # (plain lookup: Tk's __getattr__ would recurse before setup)
+        if btn is not None:
+            btn.configure(state="normal")
         self._show_validation()
+
+    def save_adjudication(self):
+        ag = (self.val or {}).get("inter_rater")
+        if not ag or "table" not in ag:
+            return messagebox.showwarning(APP_NAME, "Load both reviewers first.")
+        from .research import norm_id, review_codes
+        kd = self.rater1.get("key_design")
+        inv = {norm_id(v): k for k, v in review_codes(kd).items()} if kd else None
+        if inv is not None and any(norm_id(k) not in inv for k in ag["disagreements"]):
+            return messagebox.showerror(APP_NAME, "The adjudication workbook was NOT saved: a review unit has no "
+                                                  "review code in the key file (internal IDs are never written).")
+        p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
+                                         initialfile="Accio adjudication.xlsx")
+        if not p:
+            return
+        try:
+            export_adjudication(ag, p, (lambda k: inv[norm_id(k)]) if inv is not None else (lambda k: k),
+                                self.rater1.get("design_id", ""),
+                                ag.get("notes1"), ag.get("notes2"), overwrite=True)
+        except (ReviewExportError, OSError) as e:
+            return messagebox.showerror(APP_NAME, f"The adjudication workbook was NOT saved.\n\n{e}")
+        messagebox.showinfo(APP_NAME, f"{len(ag['disagreements'])} units listed for adjudication. Nothing was "
+                                      "decided automatically.")
+        open_path(p)
 
     def learn_profile(self):
         prof = self.current_profile()

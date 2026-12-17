@@ -412,6 +412,96 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     return path
 
 
+def _fmt_ci(t):
+    v, lo, hi = t
+    return "—" if v != v else (f"{v:.3f}" + ("" if lo != lo else f" (95 % CI {lo:.3f}–{hi:.3f})"))
+
+
+def _agreement_sheet(ws, ag):
+    """Reviewer-agreement results (research.rater_agreement) with every denominator shown."""
+    ws.column_dimensions["A"].width = 52
+    for col in "BCDEFG":
+        ws.column_dimensions[col].width = 16
+    if "table" not in ag:                                   # older binary-only result
+        for k, v in ag.items():
+            if k not in ("disagreements",):
+                _append(ws, [k, round(v, 3) if isinstance(v, float) and v == v else str(v)])
+        return
+    _append(ws, ["Review units compared", ag["units"]])
+    _append(ws, ["Reviewer 1 (rows) × reviewer 2 (columns)", *ag["states"]])
+    for c in ws[ws._current_row]:
+        c.fill, c.font = HEAD_FILL, HEAD_FONT
+    for a in ag["states"]:
+        _append(ws, [a, *[ag["table"][a][b] for b in ag["states"]]])
+    _append(ws, [])
+    for k in ("Matched review units (both reviewers answered P/N/I)", "Positive-positive", "Negative-negative",
+              "Positive-negative disagreements", "Positive-indeterminate disagreements",
+              "Negative-indeterminate disagreements", "Indeterminate-indeterminate", "Missing labels (reviewer 1)",
+              "Missing labels (reviewer 2)", "Invalid labels (reviewer 1)", "Invalid labels (reviewer 2)",
+              "Unmatched review units (not answered by both)", "Labels for IDs outside the review units"):
+        _append(ws, [k, ag[k]])
+    _append(ws, [])
+    _append(ws, ["3-category agreement (positive / negative / indeterminate)", f"n = {ag['3-category n']}"])
+    _append(ws, ["  Raw agreement", _fmt_ci(ag["3-category raw agreement"])])
+    _append(ws, ["  Cohen's kappa (unweighted; bootstrap CI)", _fmt_ci(ag["3-category kappa"])])
+    _append(ws, ["Binary agreement (both said positive or negative)", f"n = {ag['binary n (both positive or negative)']}"])
+    _append(ws, ["  Excluded: indeterminate (either reviewer)",
+                 ag["excluded from binary kappa"]["indeterminate (either reviewer)"]])
+    _append(ws, ["  Excluded: missing or invalid (either reviewer)",
+                 ag["excluded from binary kappa"]["missing or invalid (either reviewer)"]])
+    _append(ws, ["  Raw agreement", _fmt_ci(ag["binary raw agreement"])])
+    _append(ws, ["  Cohen's kappa (bootstrap CI)", _fmt_ci(ag["binary kappa"])])
+    for k in ("positive agreement", "negative agreement", "prevalence index", "bias index"):
+        v = ag[k]
+        _append(ws, ["  " + k[0].upper() + k[1:], "—" if v != v else round(v, 3)])
+    for k, v in (ag.get("accio") or {}).items():
+        _append(ws, [k, "—" if v != v else round(v, 3)])
+    for n in ag["notes"]:
+        _append(ws, ["Note", n])
+    _append(ws, ["Method", "Units are matched by internal review ID only (verified key); missing is never "
+                 "negative; indeterminate is a category of its own and is excluded only from the binary kappa, as "
+                 "counted above. Wilson 95 % CI for proportions; kappa CI by bootstrap over units (1,000 "
+                 "resamples, seed 2026), not given when kappa is undefined in more than 10 % of resamples."])
+
+
+def export_adjudication(ag, path, shown_id, design_id="", notes1=None, notes2=None, overwrite=False):
+    """Workbook listing every review unit on which the two reviewers did not give the same usable answer, for a
+    SEPARATE, explicit adjudication. IDs are the review codes the reviewers saw (shown_id maps internal ID ->
+    code); no MRN, crosswalk, Accio class or score. Nothing is resolved automatically: status 'pending' and an
+    empty final label until an adjudicator fills them in."""
+    p = Path(path)
+    if p.exists() and not overwrite:
+        raise ReviewExportError(f"“{p.name}” already exists; it was not overwritten.")
+    notes1, notes2 = notes1 or {}, notes2 or {}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Adjudication"
+    _header(ws, ["Review ID", "Reviewer 1 label", "Reviewer 2 label", "Reviewer 1 notes", "Reviewer 2 notes",
+                 "Adjudication status", "Final adjudicated label (1 / 0 / I)", "Adjudicator notes"],
+            [14, 16, 16, 40, 40, 18, 20, 40])
+    per = {k: (a, b) for k, a, b in ag["per_unit"]}
+    for k in ag["disagreements"]:
+        a, b = per[k]
+        sid = shown_id(k)
+        _append(ws, [sid, a, b, notes1.get(norm_review(sid), ""), notes2.get(norm_review(sid), ""), "pending", "", ""])
+    ab = wb.create_sheet("About")
+    for row in (["Design ID", design_id], ["Units listed", len(ag["disagreements"])],
+                ["What is listed", "Every review unit where the reviewers' answers differ, or where either answer "
+                 "is missing or invalid."],
+                ["How to adjudicate", "Re-read the unit's reports in the reviewer workbook and decide using the "
+                 "Protocol sheet. Do NOT take the majority, the later or the more senior answer automatically. "
+                 "Set the status to 'adjudicated' and enter 1, 0 or I."],
+                ["Privacy", "Review codes only; the link to patients is in the key file, which is not included."]):
+        _append(ab, row)
+    wb.save(p)
+    return p
+
+
+def norm_review(v):
+    from .research import norm_id
+    return norm_id(v)
+
+
 def _pct(t):
     p, lo, hi = t
     return "—" if p != p else f"{p:.1%}  ({lo:.1%}–{hi:.1%})"
@@ -501,14 +591,7 @@ def export_validation(val, profile, path):
         _append(cv, [round(v, 4) if isinstance(v, float) else v for v in d.values()])
 
     if val.get("inter_rater"):
-        ir = wb.create_sheet("Inter-rater")
-        _header(ir, ["Comparison", "Cohen's κ"], [44, 14])
-        for k, v in val["inter_rater"].items():
-            if k in ("n", "disagreements"):
-                continue
-            _append(ir, [k, round(v, 3) if v == v else "—"])
-        _append(ir, ["Reports labelled by both reviewers", val["inter_rater"]["n"]])
-        _append(ir, ["Reviewer disagreements (IDs)", ", ".join(val["inter_rater"]["disagreements"])[:MAX_CELL]])
+        _agreement_sheet(wb.create_sheet("Inter-rater"), val["inter_rater"])
 
     er = wb.create_sheet("Disagreements")
     _header(er, ["MRN", "Accession", "Reference", "Accio", "Score", "Concepts found", "Key evidence", "Report"],

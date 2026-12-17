@@ -215,6 +215,36 @@ def label_column_problem(header) -> str:
     return ""
 
 
+def collect_label_states(pairs):
+    """Every reviewer answer kept in its own state, by normalised ID (norm_id):
+    labels {id: True/False} (positive / negative), indeterminate {ids}, conflicting {ids} (labelled both ways, or
+    indeterminate AND 1/0), unrecognised {ids} (an answer that is none of these) and the number of repeated IDs.
+    Nothing is guessed and nothing is folded into another state. IDs with an empty answer are not listed: they
+    are MISSING, which only the list of review units can tell (see rater_agreement / verify_design)."""
+    labels, conflict, unknown, repeated, indeterminate = {}, set(), set(), 0, set()
+    for k, raw in pairs:
+        k = norm_id(k)
+        if not k or raw is None or str(raw).strip() == "":
+            continue
+        v = parse_label(raw)
+        if v is None:
+            if is_indeterminate(raw):
+                indeterminate.add(k)
+            else:
+                unknown.add(k)
+            continue
+        if k in labels:
+            repeated += 1
+            if labels[k] != v:
+                conflict.add(k)
+        labels[k] = v
+    conflict |= indeterminate & set(labels)
+    for k in conflict:
+        labels.pop(k, None)
+    return {"labels": labels, "indeterminate": indeterminate - conflict, "conflicting": conflict,
+            "unrecognised": unknown - conflict - set(labels) - indeterminate, "repeated": repeated}
+
+
 def collect_labels(pairs):
     """pairs: (id, raw label). Returns (labels, info): ids normalised (norm_id); an id labelled both positive
     and negative is left out (never guessed); unrecognised / indeterminate labels are counted, never negative."""
@@ -420,6 +450,23 @@ def translate_verified(labels, design, workbook):
     if stray:
         raise KeyMismatchError(f"{len(stray)} label(s) are for IDs that are not review codes of this workbook.")
     return {codes[norm_id(k)]: v for k, v in labels.items()}
+
+
+def translate_states(states, design, workbook):
+    """collect_label_states() output with every state (positive, negative, indeterminate, conflicting,
+    unrecognised) translated through the SAME verified mapping as translate_verified. Raises KeyMismatchError
+    (nothing translated) under the same conditions; an ID in any state must be a review code of the workbook."""
+    every = {**{k: True for k in states["indeterminate"] | states["conflicting"] | states["unrecognised"]},
+             **states["labels"]}
+    translate_verified(every, design, workbook)                   # all checks; raises on any problem
+    codes = review_codes(design)                                  # empty for a legacy MRN key: IDs unchanged
+
+    def tr(k):
+        return codes[norm_id(k)] if codes else k
+    return {"labels": {tr(k): v for k, v in states["labels"].items()},
+            "indeterminate": {tr(k) for k in states["indeterminate"]},
+            "conflicting": {tr(k) for k in states["conflicting"]},
+            "unrecognised": {tr(k) for k in states["unrecognised"]}, "repeated": states["repeated"]}
 
 
 def translate_labels(labels, design):
@@ -775,6 +822,123 @@ def inter_rater(results, labels1, labels2, key, policy=DEFAULT_POLICY):
         "Raw agreement R1–R2": (sum(x == y for x, y in zip(r1, r2)) / len(r1)) if r1 else float("nan"),
         "disagreements": [k for k in common_r if labels1[k] != labels2[k]],
     }
+
+
+STATES = ("Positive", "Negative", "Indeterminate", "Missing", "Invalid")
+
+
+def _state(states, k):
+    if k in states["labels"]:
+        return "Positive" if states["labels"][k] else "Negative"
+    if k in states["indeterminate"]:
+        return "Indeterminate"
+    if k in states["conflicting"] or k in states["unrecognised"]:
+        return "Invalid"
+    return "Missing"
+
+
+def _kappa_cat(pairs, cats):
+    """Unweighted Cohen's kappa for categorical pairs; NaN when undefined (no pairs, or expected agreement 1)."""
+    n = len(pairs)
+    if not n:
+        return float("nan")
+    po = sum(a == b for a, b in pairs) / n
+    pe = sum((sum(a == c for a, _ in pairs) / n) * (sum(b == c for _, b in pairs) / n) for c in cats)
+    return (po - pe) / (1 - pe) if pe < 1 else float("nan")
+
+
+def _boot_ci(pairs, cats, reps=1000, seed=2026):
+    if len(pairs) < 2:
+        return (float("nan"), float("nan"))
+    rng = random.Random(seed)
+    vals = sorted(v for v in (_kappa_cat([rng.choice(pairs) for _ in pairs], cats) for _ in range(reps)) if v == v)
+    if len(vals) < reps * 0.9:                  # kappa undefined in many resamples: no honest interval
+        return (float("nan"), float("nan"))
+    return vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))]
+
+
+def rater_agreement(states1, states2, units):
+    """Agreement of two reviewers over a FIXED list of review units (the design's sampled units, or for a
+    legacy workbook the IDs in the workbooks), matched only by internal review ID - never by row, order or
+    file name. Each unit has one state per reviewer: Positive, Negative, Indeterminate, Missing (no answer)
+    or Invalid (conflicting / unrecognised answer). Missing is never negative; indeterminate is never dropped.
+
+    Returns the full state-by-state table, the counts asked for by the protocol, and:
+      3-category agreement (Positive / Negative / Indeterminate; units where both gave one of these):
+        raw agreement with Wilson 95 % CI, unweighted Cohen's kappa with bootstrap 95 % CI;
+      binary agreement (units where BOTH said positive or negative; indeterminate excluded, denominator shown):
+        raw agreement (Wilson CI), Cohen's kappa (bootstrap CI), positive agreement 2a/(2a+b+c), negative
+        agreement 2d/(2d+b+c), prevalence index |a-d|/n and bias index |b-c|/n, with a note when they make
+        kappa hard to interpret. Undefined values are NaN with the reason, never 0."""
+    raw = [norm_id(u) for u in units]
+    if len(raw) != len(set(raw)):
+        raise ValueError("duplicate review units")
+    units = raw
+
+    def norm_states(st):
+        return {"labels": {norm_id(k): v for k, v in st["labels"].items()},
+                **{f: {norm_id(k) for k in st[f]} for f in ("indeterminate", "conflicting", "unrecognised")}}
+    states1, states2 = norm_states(states1), norm_states(states2)
+    s1 = {k: _state(states1, k) for k in units}
+    s2 = {k: _state(states2, k) for k in units}
+    table = {a: {b: sum(1 for k in units if s1[k] == a and s2[k] == b) for b in STATES} for a in STATES}
+    known1 = set(states1["labels"]) | states1["indeterminate"] | states1["conflicting"] | states1["unrecognised"]
+    known2 = set(states2["labels"]) | states2["indeterminate"] | states2["conflicting"] | states2["unrecognised"]
+    outside = sorted((known1 | known2) - set(units))
+    cat3 = ("Positive", "Negative", "Indeterminate")
+    p3 = [(s1[k], s2[k]) for k in units if s1[k] in cat3 and s2[k] in cat3]
+    p2 = [(s1[k], s2[k]) for k in units if s1[k] in cat3[:2] and s2[k] in cat3[:2]]
+    a = table["Positive"]["Positive"]
+    d = table["Negative"]["Negative"]
+    b = table["Positive"]["Negative"]
+    c = table["Negative"]["Positive"]
+    n2, n3 = len(p2), len(p3)
+    agree3 = sum(x == y for x, y in p3)
+    out = {
+        "units": len(units), "table": table, "states": STATES,
+        "Matched review units (both reviewers answered P/N/I)": n3,
+        "Positive-positive": a, "Negative-negative": d,
+        "Positive-negative disagreements": b + c,
+        "Positive-indeterminate disagreements": table["Positive"]["Indeterminate"] + table["Indeterminate"]["Positive"],
+        "Negative-indeterminate disagreements": table["Negative"]["Indeterminate"] + table["Indeterminate"]["Negative"],
+        "Indeterminate-indeterminate": table["Indeterminate"]["Indeterminate"],
+        "Missing labels (reviewer 1)": sum(v == "Missing" for v in s1.values()),
+        "Missing labels (reviewer 2)": sum(v == "Missing" for v in s2.values()),
+        "Invalid labels (reviewer 1)": sum(v == "Invalid" for v in s1.values()),
+        "Invalid labels (reviewer 2)": sum(v == "Invalid" for v in s2.values()),
+        "Unmatched review units (not answered by both)": len(units) - n3,
+        "Labels for IDs outside the review units": len(outside),
+        "3-category n": n3,
+        "3-category raw agreement": (agree3 / n3, *wilson(agree3, n3)[1:]) if n3 else (float("nan"),) * 3,
+        "3-category kappa": (_kappa_cat(p3, cat3), *_boot_ci(p3, cat3)),
+        "binary n (both positive or negative)": n2,
+        "binary raw agreement": ((a + d) / n2, *wilson(a + d, n2)[1:]) if n2 else (float("nan"),) * 3,
+        "binary kappa": (_kappa_cat(p2, cat3[:2]), *_boot_ci(p2, cat3[:2])),
+        "positive agreement": (2 * a / (2 * a + b + c)) if (2 * a + b + c) else float("nan"),
+        "negative agreement": (2 * d / (2 * d + b + c)) if (2 * d + b + c) else float("nan"),
+        "prevalence index": abs(a - d) / n2 if n2 else float("nan"),
+        "bias index": abs(b - c) / n2 if n2 else float("nan"),
+        "excluded from binary kappa": {"indeterminate (either reviewer)": n3 - n2,
+                                       "missing or invalid (either reviewer)": len(units) - n3},
+        "per_unit": [(k, s1[k], s2[k]) for k in units],
+        "disagreements": [k for k in units if s1[k] != s2[k] or s1[k] in ("Missing", "Invalid")],
+    }
+    notes = []
+    if not n3:
+        notes.append("No review unit was answered by both reviewers: agreement cannot be calculated.")
+    for name in ("3-category kappa", "binary kappa"):
+        if out[name][0] != out[name][0] and (n3 if name.startswith("3") else n2):
+            notes.append(f"{name} is undefined: both reviewers used a single category throughout (expected "
+                         "agreement = 1); report raw agreement instead.")
+    if n2 and out["prevalence index"] > 0.5:
+        notes.append("Prevalence index > 0.5: one category dominates, so kappa can be low despite high raw "
+                     "agreement (kappa paradox). Read positive and negative agreement as well.")
+    if n2 and out["bias index"] > 0.2:
+        notes.append("Bias index > 0.2: the reviewers' rates of positive answers differ markedly.")
+    if n3 and n3 < 30:
+        notes.append(f"Only {n3} units answered by both reviewers: confidence intervals are wide.")
+    out["notes"] = notes
+    return out
 
 
 # --------------------------------------------------------------------------- #
