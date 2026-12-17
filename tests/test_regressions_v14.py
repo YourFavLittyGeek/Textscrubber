@@ -141,7 +141,7 @@ class SamplingWeights(unittest.TestCase):
                + [R(500 + i, "Unlikely") for i in range(9500)])
         lab = {**{f"A{i}": i < 45 for i in range(50)}, **{f"A{100 + i}": i < 20 for i in range(50)},
                **{f"A{500 + i}": i < 2 for i in range(100)}}
-        return validate(res, lab, "Accession", design=DESIGN_ACCIO)
+        return validate(res, lab, "Accession", design=DESIGN_ACCIO, provenance={"verified": True})
 
     def test_unweighted_overstates_sensitivity(self):
         v = self._val()
@@ -159,7 +159,7 @@ class SamplingWeights(unittest.TestCase):
     def test_unsampled_class_gives_note(self):
         from accio.engine import Result
         R = lambda i, c: Result(str(i), "", "", 0, c, True, {}, [], {"Accession": f"A{i}"})
-        v = validate([R(1, "Likely"), R(2, "Unlikely")], {"A1": True}, "Accession", design=DESIGN_ACCIO)
+        v = validate([R(1, "Likely"), R(2, "Unlikely")], {"A1": True}, "Accession", design=DESIGN_ACCIO, provenance={"verified": True})
         self.assertNotIn("strict_w", v)
         self.assertIn("Unlikely", v["weighted_note"])
 
@@ -167,7 +167,7 @@ class SamplingWeights(unittest.TestCase):
         from accio.engine import Result
         R = lambda i, c: Result(str(i), "", "", 0, c, True, {}, [], {"Accession": f"A{i}"})
         res = [R(i, ("Likely", "Possible", "Unlikely")[i % 3]) for i in range(30)]
-        v = validate(res, {f"A{i}": i % 2 == 0 for i in range(30)}, "Accession", design=DESIGN_ACCIO)   # everything labelled
+        v = validate(res, {f"A{i}": i % 2 == 0 for i in range(30)}, "Accession", design=DESIGN_ACCIO, provenance={"verified": True})   # everything labelled
         self.assertAlmostEqual(v["strict_w"]["Sensitivity"][0], v["strict"]["Sensitivity"][0])
 
     def test_export_has_corrected_table(self):
@@ -189,7 +189,7 @@ class Blinding(unittest.TestCase):
         self.assertEqual(wb.sheetnames, ["Review"])
         cells = " ".join(str(c.value) for row in wb["Review"].iter_rows() for c in row)
         self.assertNotIn("Likely", cells)
-        self.assertEqual(load_workbook(key)["Accio key"]["D2"].value, "Likely")
+        self.assertEqual(load_workbook(key)["Accio key"]["E2"].value, "Likely")
 
 
 class Ingest(unittest.TestCase):

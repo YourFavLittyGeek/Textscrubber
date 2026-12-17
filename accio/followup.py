@@ -209,11 +209,9 @@ def _as_date(s):
         return None
 
 
-def _patients(results, policy=None):
+def _patients(results, policy):
     """{patient key: (display MRN, [results in date order])}; only reports eligible under the duplicate policy
     (eligibility.py) take part."""
-    from .eligibility import DEFAULT_POLICY
-    policy = policy or DEFAULT_POLICY
     by = defaultdict(list)
     shown = {}
     from .eligibility import eligible
@@ -231,12 +229,12 @@ def _patients(results, policy=None):
             for k, v in by.items()}
 
 
-def undated_in_followup(results, policy=None):
+def undated_in_followup(results, policy):
     """Eligible reports of patients with an MRN that are left out of follow-up because their date is missing,
     ambiguous or invalid: [(result, reason)]."""
-    from .eligibility import DEFAULT_POLICY, eligible
+    from .eligibility import eligible
     out = []
-    for r in eligible(results, policy or DEFAULT_POLICY):
+    for r in eligible(results, policy):
         if (r.meta.get("MRN") or "") and not date_key(r.meta.get("Report date", "")):
             out.append((r, "date " + (r.meta.get("Date status") or "missing") + ": left out of follow-up order"))
     return out
@@ -318,10 +316,10 @@ def _row(mrn, m, series, rs, stable_pct, location=None, note=""):
     return row
 
 
-def measurement_followup(results, profile, stable_pct=STABLE_PCT_DEFAULT):
+def measurement_followup(results, profile, stable_pct=STABLE_PCT_DEFAULT, *, policy):
     """One row per patient and measurement, or per patient, measurement and location (each aneurysm)."""
     rows = []
-    for _k, (mrn, rs) in _patients(results).items():
+    for _k, (mrn, rs) in _patients(results, policy).items():
         for m in getattr(profile, "measurements", []):
             if getattr(m, "loc_res", None):
                 series, notes = _location_series(rs, m)
@@ -345,10 +343,10 @@ def _concept_state(r, concept):
     return "absent"
 
 
-def finding_followup(results, profile):
+def finding_followup(results, profile, *, policy):
     """One row per patient with 2+ reports and per concept mentioned at least once."""
     rows = []
-    for _k, (mrn, rs) in _patients(results).items():
+    for _k, (mrn, rs) in _patients(results, policy).items():
         if len(rs) < 2:
             continue
         for c in profile.concepts:
@@ -375,11 +373,11 @@ def finding_followup(results, profile):
     return rows
 
 
-def timeline(results, profile):
+def timeline(results, profile, *, policy):
     """Every report of patients seen more than once, in date order, with the change since the previous one."""
     names = [m.name for m in getattr(profile, "measurements", [])]
     rows = []
-    for _k, (mrn, rs) in _patients(results).items():
+    for _k, (mrn, rs) in _patients(results, policy).items():
         if len(rs) < 2:
             continue
         prev = {}
@@ -404,10 +402,10 @@ def timeline(results, profile):
     return rows
 
 
-def class_paths(results):
+def class_paths(results, *, policy):
     """{display MRN: 'Unlikely → Possible → Likely'} for patients with 2+ reports."""
     return {mrn: " → ".join(r.classification for r in rs)
-            for _k, (mrn, rs) in _patients(results).items() if len(rs) > 1}
+            for _k, (mrn, rs) in _patients(results, policy).items() if len(rs) > 1}
 
 
 def followup_summary(mrows, frows):

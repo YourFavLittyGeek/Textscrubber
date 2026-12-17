@@ -950,7 +950,7 @@ class LabelsDialog(ctk.CTkToplevel):
             ctk.CTkLabel(g, text=lbl, font=F(13), text_color=MUTED, width=150, anchor="w").grid(row=i, column=0,
                                                                                               sticky="w", pady=5)
         option_menu(g, sheets or [""], self.sheet, lambda _: self._load(), width=300).grid(row=0, column=1)
-        seg(g, ["MRN", "Accession"], variable=self.key).grid(row=1, column=1, sticky="w")
+        seg(g, ["Review ID", "MRN", "Accession"], variable=self.key).grid(row=1, column=1, sticky="w")
         self.id_menu = option_menu(g, [], self.id_col, lambda _: self._count(), width=300)
         self.id_menu.grid(row=2, column=1)
         self.lab_menu = option_menu(g, [], self.lab_col, lambda _: self._count(), width=300)
@@ -977,8 +977,21 @@ class LabelsDialog(ctk.CTkToplevel):
         mrn = next((h for h, l in zip(self.header, low) if "mrn" in l or "patient" in l), None)
         lab = next((h for h, l in zip(self.header, low) if "label" in l or "reference" in l or "truth" in l
                     or "diagnosis" in l or "outcome" in l), self.header[-1] if self.header else "")
-        self.key.set("MRN" if mrn else ("Accession" if acc else "MRN"))
-        self.id_col.set(mrn or acc or (self.header[0] if self.header else ""))
+        rid = next((h for h, l in zip(self.header, low) if l == "review id"), None)
+        self.key.set("Review ID" if rid else "MRN" if mrn else ("Accession" if acc else "MRN"))
+        self.id_col.set(rid or mrn or acc or (self.header[0] if self.header else ""))
+        self.design_id = ""
+        try:                                  # Design ID written by Accio's review sample ("About" sheet)
+            from openpyxl import load_workbook
+            wb = load_workbook(self.path, read_only=True)
+            if "About" in wb.sheetnames:
+                for row in wb["About"].iter_rows(values_only=True):
+                    if row and row[0] == "Design ID":
+                        self.design_id = str(row[1])
+        except Exception:                     # CSV or another workbook: no design id
+            pass
+        if self.design_id:
+            self.design.set(DESIGNS[0])
         self.lab_col.set(lab)
         self._count()
 
@@ -1008,7 +1021,7 @@ class LabelsDialog(ctk.CTkToplevel):
             self.info.configure(text="No usable labels found — check the columns.", text_color=_t("bad"))
             return
         if self.on_done.__name__ == "_labels_loaded":
-            self.on_done(labels, self.key.get(), unknown, self.design.get())
+            self.on_done(labels, self.key.get(), unknown, self.design.get(), self.design_id)
         else:
             self.on_done(labels, self.key.get(), unknown)
         self.destroy()
@@ -1797,8 +1810,26 @@ class AccioApp(ctk.CTk):
         v = (getattr(self, "run_info", None) or {}).get("Duplicate policy (research analyses)", DEFAULT_POLICY)
         return v if v in POLICIES else DEFAULT_POLICY
 
-    def _labels_loaded(self, labels, key, unknown, design="Unknown"):
-        self.val = validate(self.results, labels, key, self._policy(), design)
+    def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id=""):
+        from .research import DESIGN_ACCIO, read_design, verify_design
+        prov = None
+        if design == DESIGN_ACCIO:
+            kp = filedialog.askopenfilename(title="Key file of this review sample (… Accio key (do not share).xlsx)",
+                                            filetypes=[("Excel", "*.xlsx")])
+            if not kp:
+                prov = {"verified": False, "reasons": ["no key file given"]}
+            else:
+                try:
+                    d = read_design(kp)
+                    ok, reasons, info = verify_design(d, self.results, self._policy(), labels, design_id)
+                    prov = {"verified": ok, "reasons": reasons, "info": info, "Design ID": d.get("Design ID")}
+                except Exception as e:     # noqa: BLE001 - reported, never weighted
+                    prov = {"verified": False, "reasons": [f"key file could not be read: {e}"]}
+            if not prov["verified"]:
+                messagebox.showwarning(APP_NAME, "The labels could not be verified as Accio's review sample of "
+                                       "this analysis:\n\n• " + "\n• ".join(prov["reasons"]) +
+                                       "\n\nResults will be shown unweighted (labelled cases only).")
+        self.val = validate(self.results, labels, key, self._policy(), design, prov)
         self.val["unknown"] = unknown
         self.labels1 = labels
         self.val_save_btn.configure(state="normal")

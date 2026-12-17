@@ -246,12 +246,12 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     chart.height, chart.width = 7, 12
     sm.add_chart(chart, "H4")
 
-    paths = class_paths(results)
+    paths = class_paths(results, policy=policy)
     for d in rows:
         d["Class over time"] = paths.get(d["MRN"], "")
-    mrows = measurement_followup(results, profile, stable_pct) if followup else []
-    frows = finding_followup(results, profile) if followup else []
-    trows = timeline(results, profile) if followup else []
+    mrows = measurement_followup(results, profile, stable_pct, policy=policy) if followup else []
+    frows = finding_followup(results, profile, policy=policy) if followup else []
+    trows = timeline(results, profile, policy=policy) if followup else []
     by_mrn = {}
     for d in mrows:
         by_mrn.setdefault(d["MRN"], []).append((d.get("Location") or d["Measurement"])
@@ -470,6 +470,14 @@ def export_validation(val, profile, path):
         _append(ws, ["Unit of analysis", val["unit"]])
         _append(ws, ["Sampling design (as declared)", val.get("design", "Unknown")])
         _append(ws, ["Duplicate policy", val.get("policy", "")])
+        prov = val.get("provenance") or {}
+        if prov:
+            _append(ws, ["Provenance verified", "yes" if prov.get("verified") else "no"])
+            for r_ in prov.get("reasons", []):
+                _append(ws, ["Not verified because", r_])
+            for k_, v_ in (prov.get("info") or {}).items():
+                _append(ws, [k_, v_])
+        _append(ws, ["Unmatched labels", val.get("unmatched labels", 0)])
     for w in val.get("warnings", []):
         _append(ws, ["Warning", w])
 
@@ -502,17 +510,26 @@ def export_validation(val, profile, path):
 
 
 def export_review(sample, path, design=None):
-    """Blinded review sheet: the reviewer sees the report, not Accio's answer."""
+    """Blinded review sheet: the reviewer sees the report, not Accio's answer. Each row has a Review ID (MRN, or
+    "(no MRN) <source>" for a report without one, or "R:<source>" in a report-level sample); labels are matched
+    back on it. The Design ID ties the returned labels to the key file's sampling design."""
+    from .research import review_id
+    unit = (design or {}).get("Unit", "patient")
     wb = Workbook()
     ws = wb.active
     ws.title = "Review"
-    _header(ws, ["Review #", "MRN", "Accession", "Report date", "Report text", "Reviewer label (1 = yes, 0 = no)",
-                 "Reviewer notes"], [9, 16, 16, 13, 100, 16, 40])
+    _header(ws, ["Review #", "Review ID", "MRN", "Accession", "Report date", "Report text",
+                 "Reviewer label (1 = yes, 0 = no)", "Reviewer notes"], [9, 24, 16, 16, 13, 100, 16, 40])
     for i, r in enumerate(sample, 1):
-        _append(ws, [i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.meta.get("Report date", ""),
-                   r.text[:MAX_CELL], "", ""])
+        _append(ws, [i, review_id(r, unit), r.meta.get("MRN", ""), r.meta.get("Accession", ""),
+                   r.meta.get("Report date", ""), r.text[:MAX_CELL], "", ""])
         for c in ws[ws._current_row]:
             c.alignment = Alignment(vertical="top", wrap_text=True)
+    if design:
+        ab = wb.create_sheet("About")
+        _append(ab, ["Design ID", design["Design ID"]])
+        _append(ab, ["Match labels on", "Review ID"])
+        _append(ab, ["Note", "Fill the label column on the Review sheet; do not change Review IDs."])
     wb.save(path)
     # Accio's answers go to a SEPARATE file: a hidden sheet in the reviewer's workbook can be un-hidden with
     # one right-click, which would unblind the reviewer. (Validation does not need the key: it re-matches
@@ -523,19 +540,24 @@ def export_review(sample, path, design=None):
     kb = Workbook()
     key = kb.active
     key.title = "Accio key"
-    _header(key, ["Review #", "MRN", "Accession", "Accio classification", "Score"], [9, 16, 16, 18, 8])
+    _header(key, ["Review #", "Review ID", "MRN", "Accession", "Accio classification", "Score"],
+            [9, 24, 16, 16, 18, 8])
     for i, r in enumerate(sample, 1):
-        _append(key, [i, r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.classification, r.score])
+        _append(key, [i, review_id(r, unit), r.meta.get("MRN", ""), r.meta.get("Accession", ""), r.classification,
+                      r.score])
     if design:
         ds = kb.create_sheet("Sampling design")
         for k, v in design.items():
-            if k != "strata":
+            if k not in ("strata", "sampled"):
                 _append(ds, [k, str(v)])
         _append(ds, [])
         cols = list(design["strata"][0].keys())
         _header(ds, cols, [22, 10, 10, 10, 20, 16])
         for row in design["strata"]:
             _append(ds, [round(v, 4) if isinstance(v, float) else ("—" if v is None else v) for v in row.values()])
+        _append(ds, [])
+        for rid in design.get("sampled", []):
+            _append(ds, ["Sampled review ID", rid])
     kb.save(key_path)
     return path, key_path
 

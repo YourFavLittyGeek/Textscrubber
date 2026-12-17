@@ -140,6 +140,28 @@ def norm_id(v) -> str:
     return s.lstrip("0") or s if s.isdigit() else s.upper()
 
 
+REVIEW_ID = "Review ID"
+REPORT_PREFIX = "R:"
+
+
+def review_id(r, unit) -> str:
+    """Stable identifier written in the review sample. Patient unit: the normalised MRN, or for a report
+    without an MRN "(no MRN) <source>" (that report is its own patient, never merged). Report unit: "R:<source>"."""
+    return REPORT_PREFIX + (r.source or r.report_id) if unit == "report" else patient_key(r)
+
+
+def review_units(results):
+    """{norm_id(review id): result} for every patient unit (highest-ranked report) AND every report unit, over
+    already-eligible results. Patient ids and "R:" report ids cannot collide."""
+    out, by = {}, defaultdict(list)
+    for r in results:
+        by[patient_key(r)].append(r)
+        out[norm_id(review_id(r, "report"))] = r
+    for k, rs in by.items():
+        out[norm_id(k)] = representative(rs, HIGHEST)
+    return out
+
+
 def match_labels(results, labels, key, policy=DEFAULT_POLICY):
     """labels: {key_value: bool}. key: 'MRN' or 'Accession'. Returns list of (result, truth).
 
@@ -148,6 +170,9 @@ def match_labels(results, labels, key, policy=DEFAULT_POLICY):
     CAA-ri patient with four earlier normal scans counted as four false negatives.)"""
     lab = {norm_id(k): v for k, v in labels.items()}
     results = eligible(results, policy)
+    if key == REVIEW_ID:
+        units = review_units(results)
+        return [(units[k], v) for k, v in lab.items() if k in units]
     if key == "MRN":
         by = defaultdict(list)
         for r in results:
@@ -211,16 +236,74 @@ def sampling_design(results, sample, per_class, seed, unit, policy=DEFAULT_POLIC
         rows.append({"Stratum (Accio class)": c, "Eligible": n_el, "Requested": (per_class or {}).get(c, 0),
                      "Sampled": n_s, "Inclusion probability": (n_s / n_el) if n_el else None,
                      "Sampling weight": (n_el / n_s) if n_s else None})
-    return {"Sampling method": "stratified simple random sample without replacement, by Accio class",
+    import uuid
+    return {"Design ID": uuid.uuid4().hex[:12].upper(),
+            "Cohort fingerprint": cohort_fingerprint(results, unit, policy),
+            "Policy": policy, "Unit": unit,
+            "Sampling method": "stratified simple random sample without replacement, by Accio class",
             "Sampling unit": "patient (highest-ranked eligible report)" if unit == "patient" else "report",
             "Random seed": seed, "Sampled on": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "Duplicate policy": f"{policy} ({POLICY_TEXT[policy]})",
-            "Eligibility": "analysed reports; incomplete extractions excluded", "strata": rows}
+            "Eligibility": "analysed reports; incomplete extractions excluded", "strata": rows,
+            "sampled": [review_id(r, unit) for r in sample]}
 
 
-def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown"):
+def cohort_fingerprint(results, unit, policy=DEFAULT_POLICY) -> str:
+    """SHA-256 over the sampling frame: every eligible unit's review id and Accio class. Equal fingerprints mean
+    the same units in the same strata, i.e. the inclusion probabilities recorded at sampling still apply."""
+    import hashlib
+    elig = eligible(results, policy)
+    if unit == "patient":
+        by = defaultdict(list)
+        for r in elig:
+            by[patient_key(r)].append(r)
+        frame = sorted(f"{k}\t{representative(rs, HIGHEST).classification}" for k, rs in by.items())
+    else:
+        frame = sorted(f"{review_id(r, 'report')}\t{r.classification}" for r in elig)
+    return hashlib.sha256("\n".join([unit, policy] + frame).encode("utf-8")).hexdigest()[:16].upper()
+
+
+def read_design(key_path):
+    """The 'Sampling design' sheet of a review sample's key file, as written by export_review."""
+    from openpyxl import load_workbook
+    wb = load_workbook(key_path, read_only=True)
+    if "Sampling design" not in wb.sheetnames:
+        raise ValueError("This key file has no 'Sampling design' sheet (made before 1.8.2?).")
+    d, sampled = {}, []
+    for row in wb["Sampling design"].iter_rows(values_only=True):
+        if row and row[0] == "Sampled review ID":
+            sampled.append(str(row[1]))
+        elif row and row[0] and len(row) > 1 and row[1] is not None and not str(row[0]).startswith("Stratum"):
+            d.setdefault(str(row[0]), str(row[1]))
+    d["sampled"] = sampled
+    return d
+
+
+def verify_design(design, results, policy, labels, labels_design_id=""):
+    """Check that labels come from THIS review sample of THIS cohort. Returns (verified, reasons, info)."""
+    reasons = []
+    unit = design.get("Unit", "")
+    if labels_design_id and labels_design_id != design.get("Design ID"):
+        reasons.append(f"labels file belongs to design {labels_design_id}, key file to {design.get('Design ID')}")
+    if not labels_design_id:
+        reasons.append("the labels file carries no Design ID (not an Accio review sheet)")
+    if design.get("Policy") != policy:
+        reasons.append(f"sample drawn under policy {design.get('Policy')}, current analysis uses {policy}")
+    if unit not in ("patient", "report") or design.get("Cohort fingerprint") != cohort_fingerprint(results, unit, policy):
+        reasons.append("the current results are not the cohort the sample was drawn from (fingerprint differs)")
+    sampled = {norm_id(x) for x in design.get("sampled", [])}
+    lab = {norm_id(k) for k in labels}
+    info = {"Sampled cases": len(sampled), "Labelled sampled cases": len(sampled & lab),
+            "Sampled cases without a label": len(sampled - lab), "Labels not in the sample": len(lab - sampled)}
+    if lab - sampled:
+        reasons.append(f"{len(lab - sampled)} labels are for cases that were not sampled")
+    return not reasons, reasons, info
+
+
+def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown", provenance=None):
     """Validation at two operating points plus a score-cut-off table and error list. Cohort-weighted
-    estimates are computed only when design is DESIGN_ACCIO (known inclusion probabilities)."""
+    estimates are computed only when design is DESIGN_ACCIO AND provenance (from verify_design) is verified;
+    a declared but unverified design gives unweighted results only."""
     matched = match_labels(results, labels, key, policy)
     strict = metrics([(r.classification == "Likely", t) for r, t in matched])
     lenient = metrics([(r.classification != "Unlikely", t) for r, t in matched])
@@ -236,15 +319,30 @@ def validate(results, labels, key, policy=DEFAULT_POLICY, design="Unknown"):
     out = {"matched": len(matched), "labels": len(labels), "strict": strict, "lenient": lenient,
            "curve": curve, "errors": errors, "key": key}
     out["design"], out["policy"] = design, policy
-    if design == DESIGN_ACCIO:
+    prov = provenance or {}
+    out["provenance"] = prov
+    if design == DESIGN_ACCIO and prov.get("verified"):
         out.update(sampling_weighted(results, matched, key, policy=policy))
+        out["design"] = design + f" — verified (design {prov.get('Design ID', '')})"
+    elif design == DESIGN_ACCIO:
+        out["design"] = design + " — declared, NOT verified"
+        out["weighted_note"] = ("The sample could not be verified as Accio's review sample of this cohort ("
+                                + "; ".join(prov.get("reasons", ["no key file checked"]))
+                                + "). Unweighted results only; they describe the labelled cases.")
     else:
         out["weighted_note"] = (f"Sampling design: {design}. Inclusion probabilities are not known, so no "
                                 "cohort-weighted estimate is given; the figures describe the labelled cases only.")
-    out["unit"] = "patients (highest-ranked report)" if key == "MRN" else "reports"
+    out["unit"] = ("patients (highest-ranked report)" if key == "MRN" else
+                   "review units (patients by MRN; reports without MRN count as their own patient)"
+                   if key == REVIEW_ID else "reports")
     out["warnings"] = small_n_warnings(strict, "Likely-only") + small_n_warnings(lenient, "Likely+Possible")
     if len(matched) < len(labels):
-        out["warnings"].append(f"{len(labels) - len(matched)} labels did not match any analysed {key}.")
+        out["warnings"].append(f"{len(labels) - len(matched)} labels did not match any eligible {key} "
+                               "(unmatched labels).")
+    if prov.get("info", {}).get("Sampled cases without a label"):
+        out["warnings"].append(f"{prov['info']['Sampled cases without a label']} sampled cases have no label "
+                               "(unmatched sampled cases).")
+    out["unmatched labels"] = len(labels) - len(matched)
     return out
 
 

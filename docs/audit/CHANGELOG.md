@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.8.1 — second-pass audit (release candidate, not released; 2026-12-17)
+## 1.8.2 — cohort consistency and validation provenance (release candidate, not released; 2026-12-17)
+* Selected eligibility policy passed explicitly to class_paths, measurement_followup, finding_followup, timeline, undated_in_followup and followup._patients (policy is now a required argument).
+* Review ID per unit (no-MRN reports keep their own stable ID); Design ID and cohort fingerprint in the review sample and key file; verify_design gates weighted estimates; unmatched labels and unlabelled sampled cases reported.
+* Tests: test_patch_182.py (13). See FINAL_RELEASE_AUDIT_1.8.2.md.
+
+## 1.8.1 — second-pass audit (branch commit, not released; 2026-12-17)
 * Shared eligibility policy (`accio/eligibility.py`) used by patient roll-up, follow-up, Study summary, cohort counts, review sample, label matching, weighted validation, inter-rater agreement and learned weights; Exclusions sheet with provenance; earliest/latest report class beside the highest.
 * Unicode-safe duplicate text comparison; identical file under different MRNs is a flag.
 * Partial PDF extraction: page-level status, never a definitive negative, excluded from research analyses by default.

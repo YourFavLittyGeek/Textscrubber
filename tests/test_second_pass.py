@@ -264,10 +264,10 @@ def test_invalid_dates_never_enter_followup_order():
             ("1", "r3", "Left MCA aneurysm 6 mm.", {"MRN": "1", "Report date": "2026-01-01 10:00"})]
     reps, _ = normalize_report_dates(reps)
     res = [analyze(t, prof, i, s, m) for i, s, t, m in reps]
-    rows = followup.measurement_followup(res, prof)
+    rows = followup.measurement_followup(res, prof, policy="exclude_confirmed")
     row = next(d for d in rows if d.get("Location") == "Left MCA")
     assert (row["First value"], row["Last value"], row["Reports measured"]) == (4, 6, 2)                # 9 mm with an invalid date is not used
-    assert [r.source for r, _ in followup.undated_in_followup(res)] == ["r2"]
+    assert [r.source for r, _ in followup.undated_in_followup(res, policy="exclude_confirmed")] == ["r2"]
 
 
 # --------------------------------------------------------------------------- #
@@ -305,7 +305,7 @@ def test_weighted_only_with_known_design_and_hand_computed():
     labels = {k: v for k, v in truth.items() if not (k.startswith("U") and int(k[1:]) >= 5)}
     v_unknown = validate(res, labels, "MRN")
     assert "strict_w" not in v_unknown and "not known" in v_unknown["weighted_note"]
-    v = validate(res, labels, "MRN", design=DESIGN_ACCIO)
+    v = validate(res, labels, "MRN", design=DESIGN_ACCIO, provenance={"verified": True})
     # Lenient (Likely+Possible positive). Weights: Likely 4/4=1, Possible 6/6=1, Unlikely 10/5=2.
     # TP = 3 + 2 = 5; FN = 1 (U0) * 2 = 2 -> sensitivity 5/7
     assert v["lenient_w"]["Sensitivity"][0] == pytest.approx(5 / 7)

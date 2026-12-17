@@ -1,4 +1,4 @@
-# Accio v1.8.1
+# Accio v1.8.2
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -11,7 +11,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 ### Recommended: one-file installer (nothing else to install)
-Run **`Accio-Setup-1.8.1.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
+Run **`Accio-Setup-1.8.2.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
@@ -28,6 +28,12 @@ Run **`Accio-Setup-1.8.1.exe`**. There is no published release yet: the installe
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.8.2
+- **The chosen duplicate policy now reaches every follow-up sheet.** Follow-up, Follow-up findings, Timeline and the class path on the Patients sheet used the default policy whatever you chose; they now use the same policy as the patient counts, Study summary and Exclusions.
+- **Review samples carry a Design ID and a Review ID.** Each row of a review sample has a *Review ID* (the MRN, or "(no MRN) <file / row>" for a report without one, which stays its own patient). The key file stores the design ID, a fingerprint of the cohort it was drawn from, the policy, unit, strata, inclusion probabilities, seed and every sampled ID.
+- **Weighted estimates only for a verified sample.** Choosing "Accio stratified review sample" now asks for the key file. Cohort-weighted figures are given only if the labels carry the same Design ID, the current results and policy match the fingerprint, and every label is for a sampled case. Otherwise the results are unweighted and the reasons are listed on the validation sheet.
+- Validation reports *unmatched labels* and *sampled cases without a label* separately.
 
 ## What's new in v1.8.1 (second-pass audit)
 - **One rule set for which reports count.** Patient counts, follow-up, the Study summary, the review sample, label matching, weighted validation and learned weights all use the same *duplicate policy* (Options…): *Exclude confirmed* (default), *Exclude confirmed + suspected*, or *Include all*. Excluded reports stay in Results; an **Exclusions** sheet lists each one with its reason, the report it duplicates, the policy and the time.

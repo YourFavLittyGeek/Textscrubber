@@ -44,7 +44,7 @@ def test_missing_mrn_never_merges_patients():
     res = [engine.analyze(r[2], ANEURYSM, r[0], r[1], r[3]) for r in out]
     from accio.research import patient_rollup
     assert len(patient_rollup(res)) == 3                      # three unknown patients, not one
-    assert followup.measurement_followup(res, ANEURYSM) == []  # no follow-up without identity
+    assert followup.measurement_followup(res, ANEURYSM, policy="exclude_confirmed") == []  # no follow-up without identity
 
 
 def test_identical_text_in_different_patients_is_only_flagged():
@@ -103,7 +103,7 @@ def _series():
 
 
 def test_measurement_followup_generic():
-    rows = {(d["MRN"], d["Measurement"]): d for d in followup.measurement_followup(_series(), ANEURYSM)}
+    rows = {(d["MRN"], d["Measurement"]): d for d in followup.measurement_followup(_series(), ANEURYSM, policy="exclude_confirmed")}
     a = rows[("0042", "Largest aneurysm size (mm)")]
     assert (a["First value"], a["Last value"], a["Change"], a["Trend"]) == (4, 7, 3, "Increased")
     assert a["Reports measured"] == 3 and a["Months between"] == 24.2 and a["Change per year"] == 1.49
@@ -112,10 +112,10 @@ def test_measurement_followup_generic():
 
 
 def test_finding_followup_and_paths():
-    rows = {d["MRN"]: d for d in followup.finding_followup(_series(), ANEURYSM) if d["Concept"] == "Aneurysm"}
+    rows = {d["MRN"]: d for d in followup.finding_followup(_series(), ANEURYSM, policy="exclude_confirmed") if d["Concept"] == "Aneurysm"}
     assert rows["5"]["Status"] == "Resolved" and rows["0042"]["Status"] == "Persistent"
     assert "increased ×1" in rows["0042"]["Change words used"]
-    assert followup.class_paths(_series())["5"] == "Likely → Unlikely"
+    assert followup.class_paths(_series(), policy="exclude_confirmed")["5"] == "Likely → Unlikely"
 
 
 def test_export_has_followup_and_study_summary(tmp_path):
@@ -204,7 +204,7 @@ def test_followup_one_row_per_aneurysm():
              ("2022-01-01", "Right MCA aneurysm 8 mm, ACOM aneurysm 3 mm and a new left PCOM aneurysm 2 mm.")]
     res = [engine.analyze(t, ANEURYSM, "1", f"s{i}", {"MRN": "1", "Report date": d})
            for i, (d, t) in enumerate(texts)]
-    rows = {d["Location"]: d for d in followup.measurement_followup(res, ANEURYSM) if d["Measurement"] == SIZE}
+    rows = {d["Location"]: d for d in followup.measurement_followup(res, ANEURYSM, policy="exclude_confirmed") if d["Measurement"] == SIZE}
     assert set(rows) == {"Right MCA", "ACOM", "Left PCOM"}
     assert (rows["Right MCA"]["First value"], rows["Right MCA"]["Last value"], rows["Right MCA"]["Trend"]) == \
         (5, 8, "Increased")
@@ -217,7 +217,7 @@ def test_report_without_location_joins_the_only_aneurysm():
              ("2022-06-01", "MCA aneurysm 7 mm.")]
     res = [engine.analyze(t, ANEURYSM, "1", f"s{i}", {"MRN": "1", "Report date": d})
            for i, (d, t) in enumerate(texts)]
-    rows = [d for d in followup.measurement_followup(res, ANEURYSM) if d["Measurement"] == SIZE]
+    rows = [d for d in followup.measurement_followup(res, ANEURYSM, policy="exclude_confirmed") if d["Measurement"] == SIZE]
     assert len(rows) == 1 and rows[0]["Location"] == "Left MCA"
     assert rows[0]["Values in date order"].startswith("4 (2020-01-01) → 6 (2021-06-01) → 7")
     assert "without a location" in rows[0]["Note"] and "without a side" in rows[0]["Note"]
