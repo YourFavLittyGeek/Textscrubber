@@ -3,7 +3,7 @@ name: Build Windows installer
 on:
   push:
     tags: ["v*"]
-    branches: ["claude/festive-euler-l0h68q"]
+    branches: ["claude/festive-euler-l0h68q", "claude/accio-audit-rebuild"]
   workflow_dispatch:
 
 jobs:
