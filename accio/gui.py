@@ -18,7 +18,7 @@ import customtkinter as ctk
 
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
-from .export import export, export_review, export_validation
+from .export import ReviewExportError, export, export_review, export_validation
 from .pipeline import guard_incomplete, prepare_reports
 from .research import (DESIGNS, collect_labels, inter_rater, label_column_problem, learn_weights, parse_label,
                        review_sample, sampling_design,
@@ -1812,6 +1812,10 @@ class AccioApp(ctk.CTk):
                                          profile=self.current_profile(), deid=run_options().get("deid", False))
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
+        except ReviewExportError as e:        # refused on purpose: nothing was written, nothing to open
+            return messagebox.showerror(APP_NAME, "The review sample was NOT created (no file was written).\n\n"
+                                        f"Reason: {e}\n\nRun the analysis again (Analyze page), check the "
+                                        "duplicate policy in Run options, then press “Review sample…” again.")
         unit = ("patients (all their eligible reports grouped for one patient-level label)" if has_mrn
                 else "reports")
         messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} {unit} saved.\n\n"

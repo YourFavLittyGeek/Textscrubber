@@ -248,6 +248,47 @@ def test_h1_gui_correct_pair_loads(tmp_path, monkeypatch):
     assert app.val["design"].endswith(f"verified (design {d['Design ID']})")
 
 
+# ============================ M1 ============================================================================
+def _ineligible(s, d, r, p):
+    dup = next(x for x in r if x.source == "x1")             # confirmed duplicate: not eligible
+    d2 = sampling_design(r, [dup], {"Likely": 1}, 1, "patient", p)
+    return [dup], d2, r, p
+
+
+REFUSALS = {
+    "missing design": lambda s, d, r, p: (s, None, r, p),
+    "missing results": lambda s, d, r, p: (s, d, None, p),
+    "missing policy": lambda s, d, r, p: (s, d, r, None),
+    "mismatched policy": lambda s, d, r, p: (s, d, r, "include_all"),
+    "cohort mismatch": lambda s, d, r, p: (s, d, r[:-2], p),
+    "ineligible sampled report": _ineligible,
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSALS))
+def test_m1_gui_shows_refusal_and_no_success(tmp_path, monkeypatch, case):
+    g = _gui()
+    res = cohort()
+    msgs = []
+    app = _app(monkeypatch, res, msgs)
+    out = tmp_path / "review.xlsx"
+    monkeypatch.setattr(g.filedialog, "asksaveasfilename", lambda **kw: str(out))
+    real = g.export_review
+
+    def broken(sample, path, design, results, policy, **kw):
+        return real(*REFUSALS[case](sample, design, results, policy)[:1], path,
+                    *REFUSALS[case](sample, design, results, policy)[1:], **kw)
+    monkeypatch.setattr(g, "export_review", broken)
+    app.make_review_sample()
+    assert [m[0] for m in msgs] == ["showerror"], msgs           # no success message, nothing opened
+    assert "NOT created" in msgs[0][1] and "Reason:" in msgs[0][1]
+    assert not out.exists() and not list(tmp_path.glob("*key*"))
+    monkeypatch.setattr(g, "export_review", real)                # the project is still usable
+    msgs.clear()
+    app.make_review_sample()
+    assert [m[0] for m in msgs] == ["showinfo", "open"] and out.exists()
+
+
 def test_end_to_end_weighted_after_verified_translation(tmp_path):
     res = cohort()
     s, d, w, k = export(tmp_path, res, ["a1", "b1", "c1", "e1", "n1", "n2"], "E.xlsx")
