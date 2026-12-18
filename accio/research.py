@@ -215,20 +215,53 @@ def label_column_problem(header) -> str:
     return ""
 
 
-def collect_label_states(pairs):
+STRICT_CODES = {"1": True, "0": False}       # 1.8.8 F6: the only answers a coded (Accio) workbook accepts, plus I
+
+
+def strict_label(raw):
+    """True / False / "I" / None for one answer in a coded reviewer workbook: only 1, 0 or I (any case)."""
+    s = str(raw).strip()
+    if s in STRICT_CODES:
+        return STRICT_CODES[s]
+    return "I" if s.upper() == "I" else None
+
+
+def label_vocabulary(values) -> dict:
+    """For a legacy (non-coded) label file: every answer that is NOT 1, 0 or I, with what it would be read as and
+    how often - shown to the user for explicit confirmation before such words are used (1.8.8 F6)."""
+    out = {}
+    for raw in values:
+        if raw is None or str(raw).strip() == "" or strict_label(raw) is not None:
+            continue
+        s = str(raw).strip().lower()
+        v = parse_label(s)
+        meaning = "Positive" if v is True else "Negative" if v is False else (
+            "Indeterminate" if is_indeterminate(s) else "Not recognised (left out)")
+        key = (s, meaning)
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def collect_label_states(pairs, strict=False):
     """Every reviewer answer kept in its own state, by normalised ID (norm_id):
     labels {id: True/False} (positive / negative), indeterminate {ids}, conflicting {ids} (labelled both ways, or
     indeterminate AND 1/0), unrecognised {ids} (an answer that is none of these) and the number of repeated IDs.
     Nothing is guessed and nothing is folded into another state. IDs with an empty answer are not listed: they
-    are MISSING, which only the list of review units can tell (see rater_agreement / verify_design)."""
+    are MISSING, which only the list of review units can tell (see rater_agreement / verify_design).
+    strict=True (coded Accio workbooks, 1.8.8 F6): only 1, 0 and I are answers; any other word ('none', '-',
+    'likely', 'control', ...) is unrecognised, never guessed."""
     labels, conflict, unknown, repeated, indeterminate = {}, set(), set(), 0, set()
     for k, raw in pairs:
         k = norm_id(k)
         if not k or raw is None or str(raw).strip() == "":
             continue
-        v = parse_label(raw)
+        if strict:
+            sv = strict_label(raw)
+            v = sv if isinstance(sv, bool) else None
+        else:
+            v = parse_label(raw)
         if v is None:
-            if is_indeterminate(raw):
+            if (strict_label(raw) == "I") if strict else is_indeterminate(raw):
                 indeterminate.add(k)
             else:
                 unknown.add(k)

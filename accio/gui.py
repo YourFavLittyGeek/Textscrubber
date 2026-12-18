@@ -1029,14 +1029,30 @@ class LabelsDialog(ctk.CTkToplevel):
             self.conflicts, self.repeated = 0, 0
             return {}, 0
         ii, li = self.header.index(self.id_col.get()), self.header.index(self.lab_col.get())
-        self.states = collect_label_states(((_fmt(r[ii]) if ii < len(r) else ""),
-                                            (_fmt(r[li]) if li < len(r) and r[li] is not None else None))
-                                           for r in self.rows)
+        self.strict = bool(self.__dict__.get("mapping_digest"))      # 1.8.8 F6: coded workbooks: 1 / 0 / I only
+        self.states = collect_label_states([((_fmt(r[ii]) if ii < len(r) else ""),
+                                             (_fmt(r[li]) if li < len(r) and r[li] is not None else None))
+                                            for r in self.rows], strict=self.strict)
         labels = self.states["labels"]
         unknown = len(self.states["unrecognised"])
         self.conflicts, self.repeated = len(self.states["conflicting"]), self.states["repeated"]
         self.indeterminate = len(self.states["indeterminate"])
         return labels, unknown
+
+    def confirm_vocabulary(self):
+        """Legacy label files (no review codes): words other than 1 / 0 / I are used only after the user confirms
+        exactly how each one is read (1.8.8 F6)."""
+        from .ingest import _fmt
+        from .research import label_vocabulary
+        li = self.header.index(self.lab_col.get())
+        voc = label_vocabulary(_fmt(r[li]) for r in self.rows if li < len(r) and r[li] is not None)
+        if not voc:
+            return True
+        lines = [f"“{w}” → {m}  ({n}×)" for (w, m), n in sorted(voc.items(), key=lambda x: -x[1])[:25]]
+        return messagebox.askyesno(APP_NAME, "This file uses words instead of 1 / 0 / I. Accio would read them as:"
+                                   "\n\n" + "\n".join(lines) + ("\n…" if len(voc) > 25 else "")
+                                   + "\n\nIs every line correct? Choose No to correct the file (1 = positive, "
+                                   "0 = negative, I = indeterminate) and load it again.", parent=self)
 
     def workbook_info(self):
         """What the label import needs to verify the workbook: its Design ID, mapping digest, row-integrity
@@ -1060,7 +1076,9 @@ class LabelsDialog(ctk.CTkToplevel):
         labels, unknown = self._collect()
         pos = sum(labels.values())
         self.info.configure(text=f"{len(labels)} labels · {pos} positive · {len(labels) - pos} negative"
-                                 + (f" · {unknown} not recognised (use 1/0 or yes/no)" if unknown else "")
+                                 + (f" · {unknown} not recognised ("
+                                    + ("this workbook accepts only 1, 0 or I" if getattr(self, "strict", False)
+                                       else "use 1, 0 or I") + ")" if unknown else "")
                                  + (f" · {self.conflicts} IDs labelled both yes and no (left out)"
                                     if getattr(self, "conflicts", 0) else "")
                                  + (f" · {self.indeterminate} indeterminate (not counted as negative)"
@@ -1073,6 +1091,8 @@ class LabelsDialog(ctk.CTkToplevel):
         labels, unknown = self._collect()
         if not labels:
             self.info.configure(text="No usable labels found — check the columns.", text_color=_t("bad"))
+            return
+        if not self.__dict__.get("strict") and not self.confirm_vocabulary():
             return
         if self.on_done.__name__ in ("_labels_loaded", "_rater2_loaded"):
             self.on_done(labels, self.key.get(), unknown, self.design.get(), self.design_id,

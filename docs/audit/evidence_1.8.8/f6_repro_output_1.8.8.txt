@@ -1,0 +1,6 @@
+Accio 1.8.7 tree: Textscrubber | coded workbooks parsed strictly: True
+  'none'     -> NOT RECOGNISED (left out)
+  '-'        -> NOT RECOGNISED (left out)
+  'control'  -> NOT RECOGNISED (left out)
+  'likely'   -> NOT RECOGNISED (left out)
+  '1'        -> Positive

@@ -1,0 +1,6 @@
+Accio 1.8.7 tree: rc | coded workbooks parsed strictly: False
+  'none'     -> Negative
+  '-'        -> Negative
+  'control'  -> Negative
+  'likely'   -> Positive
+  '1'        -> Positive
