@@ -5,3 +5,4 @@ dist/
 *.spec
 ~$*.xlsx
 web/node_modules/
+release/
