@@ -223,7 +223,7 @@ def test_gui_incomplete_state_message(tmp_path, monkeypatch):
 
     def boom(*a, **k):
         raise ReviewExportIncomplete("Export failed and could not be fully undone. Do NOT give either file …")
-    monkeypatch.setattr(g, "export_review", boom)
+    monkeypatch.setattr(g.services, "export_review", boom)
     app.make_review_sample()
     assert [m[0] for m in msgs] == ["showerror"] and "did NOT complete" in msgs[0][1]
 

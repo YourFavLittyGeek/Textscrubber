@@ -83,5 +83,16 @@ def test_no_second_identity_translation_in_the_code():
     allowed = {"research.py"}                       # read_design builds it; translate_* / review_codes use it
     gui_uses = [h for h in hits if not h.startswith(tuple(allowed))]
     # the GUI may look up codes only to WRITE them (adjudication), never to translate labels
-    assert all(h.startswith("gui.py") for h in gui_uses), gui_uses
+    # 1.10 Phase 1: the adjudication code-writing moved unchanged from gui.py into accio/services.py; the same
+    # rule applies there, and it is confined to the two adjudication functions (never label translation).
+    assert all(h.startswith(("gui.py", "services.py")) for h in gui_uses), gui_uses
+    import ast
+    tree = ast.parse((src_dir / "services.py").read_text(encoding="utf-8"))
+    spans = {n.name: (n.lineno, n.end_lineno) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    adj = [spans[n] for n in ("adjudication_shown_ids", "import_adjudication")]
+    for h in gui_uses:
+        if h.startswith("services.py"):
+            ln = int(h.split(":")[1])
+            assert any(a <= ln <= b for a, b in adj), h
+    assert "translate_labels" not in (src_dir / "services.py").read_text(encoding="utf-8")
     assert "translate_labels" not in (src_dir / "gui.py").read_text(encoding="utf-8")   # no tkinter needed

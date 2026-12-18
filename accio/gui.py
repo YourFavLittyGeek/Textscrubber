@@ -17,15 +17,11 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import customtkinter as ctk
 
 from . import __version__
-from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
-from .export import (ReviewExportError, ReviewExportIncomplete, ReviewExportLocked, export, export_adjudication, export_review,
-                     export_validation, key_path_for, review_privacy_items, review_privacy_preview, reviewer_names,
-                     reviewer_paths)
-from .pipeline import guard_incomplete, prepare_reports, run_summary
+from . import services
+from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze
+from .pipeline import run_summary
 from .transact import key_location_warnings, list_incomplete, recover
-from .research import (DESIGNS, collect_label_states, inter_rater, label_column_problem, learn_weights, parse_label,
-                       review_sample, sampling_design,
-                       sha256_file, validate)
+from .research import DESIGNS, collect_label_states, label_column_problem, parse_label, sha256_file
 from .project import AUTOSAVE_NAME, load_project, save_project
 from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
                      sheet_names, split_header)
@@ -164,13 +160,6 @@ def profiles_dir() -> Path:
     return d
 
 
-def _file_sha(path):
-    try:
-        return sha256_file(path)
-    except OSError:
-        return ""
-
-
 def load_settings() -> dict:
     try:
         return json.loads((data_dir() / "settings.json").read_text(encoding="utf-8"))
@@ -201,8 +190,14 @@ def open_path(path):
         messagebox.showerror(APP_NAME, f"Could not open:\n{path}\n\n{e}")
 
 
-def safe_filename(name: str) -> str:
-    return "".join(c for c in name if c not in '<>:"/\\|?*').strip() or "profile"
+def _file_sha(path):
+    try:
+        return sha256_file(path)
+    except OSError:
+        return ""
+
+
+safe_filename = services.safe_filename
 
 
 def short_path(p: str, n=46) -> str:
@@ -428,15 +423,7 @@ def methods_text(prof: Profile) -> str:
     )
 
 
-def describe_filters(f) -> str:
-    if not f:
-        return ""
-    parts = []
-    if f.get("date_from") or f.get("date_to"):
-        parts.append(f"dated {f.get('date_from') or '…'} to {f.get('date_to') or '…'}")
-    if f.get("exam_contains"):
-        parts.append(f"exam contains {f['exam_contains']}")
-    return "; ".join(parts)
+describe_filters = services.describe_filters
 
 
 def modal(win: ctk.CTkToplevel, master):
@@ -1002,29 +989,11 @@ class LabelsDialog(ctk.CTkToplevel):
         rid = next((h for h, l in zip(self.header, low) if l == "review id"), None)
         self.key.set("Review ID" if rid else "MRN" if mrn else ("Accession" if acc else "MRN"))
         self.id_col.set(rid or mrn or acc or (self.header[0] if self.header else ""))
-        self.design_id, self.mapping_digest, self.row_integrity = "", "", ""
-        self.copy_id, self.reviewer = "", ""
-        try:                                  # Design ID written by Accio's review sample ("About" sheet)
-            from openpyxl import load_workbook
-            from .research import COPY_ID, MAPPING_DIGEST, REVIEWER, ROW_INTEGRITY
-            wb = load_workbook(self.path, read_only=True)
-            try:
-                if "About" in wb.sheetnames:
-                    for row in wb["About"].iter_rows(values_only=True):
-                        if row and row[0] == "Design ID":
-                            self.design_id = str(row[1])
-                        elif row and row[0] == MAPPING_DIGEST:
-                            self.mapping_digest = str(row[1])
-                        elif row and row[0] == ROW_INTEGRITY:
-                            self.row_integrity = str(row[1])
-                        elif row and row[0] == COPY_ID:
-                            self.copy_id = str(row[1] or "")
-                        elif row and row[0] == REVIEWER:
-                            self.reviewer = str(row[1] or "")
-            finally:
-                wb.close()                    # read-only workbooks keep the file open on Windows
-        except Exception:                     # CSV or another workbook: no design id
-            pass
+        from .research import COPY_ID, MAPPING_DIGEST, REVIEWER, ROW_INTEGRITY
+        self.meta = services.label_file_meta(self.path)     # Design ID etc. from Accio's "About" sheet
+        self.design_id, self.mapping_digest = self.meta["Design ID"], self.meta[MAPPING_DIGEST]
+        self.row_integrity, self.copy_id, self.reviewer = (self.meta[ROW_INTEGRITY], self.meta[COPY_ID],
+                                                           self.meta[REVIEWER])
         if self.design_id:
             self.design.set(DESIGNS[0])
         self.lab_col.set(lab)
@@ -1065,22 +1034,9 @@ class LabelsDialog(ctk.CTkToplevel):
                                    "0 = negative, I = indeterminate) and load it again.", parent=self)
 
     def workbook_info(self):
-        """What the label import needs to verify the workbook: its Design ID, mapping digest, row-integrity
-        version, (Review ID, row check) of EVERY row of the chosen sheet (labelled or not; 1.8.8) and the
-        reviewer's notes by ID (used only after the rows are verified)."""
-        from .ingest import _fmt
-        from .research import COPY_ID, MAPPING_DIGEST, REVIEWER, ROW_INTEGRITY, norm_id, workbook_rows
-        ii = self.header.index(self.id_col.get())
-        low = [h.lower() for h in self.header]
-        ni = next((i for i, h in enumerate(low) if h == "reviewer notes"), None)
-        rows = workbook_rows(self.header, self.rows, self.id_col.get())
-        ids = [a for a, _t in rows]
-        notes = {norm_id(_fmt(r[ii])): _fmt(r[ni]) for r in self.rows
-                 if ni is not None and ii < len(r) and ni < len(r) and r[ii] not in (None, "") and r[ni]}
-        return {"Design ID": self.design_id, MAPPING_DIGEST: getattr(self, "mapping_digest", ""), "ids": ids,
-                "rows": rows, ROW_INTEGRITY: self.__dict__.get("row_integrity", ""), "notes": notes,
-                COPY_ID: self.__dict__.get("copy_id", ""), REVIEWER: self.__dict__.get("reviewer", ""),
-                "sha256": _file_sha(self.path)}
+        """What the label import needs to verify the workbook (services.labels_workbook_info)."""
+        return services.labels_workbook_info(self.path, self.header, self.rows, self.id_col.get(),
+                                             self.__dict__.get("meta") or {})
 
     def _count(self):
         labels, unknown = self._collect()
@@ -2051,14 +2007,9 @@ class AccioApp(ctk.CTk):
                                          initialfile=f"Accio review sample {datetime.now():%Y-%m-%d}.xlsx")
         if not p:
             return
-        has_mrn = any(str(r.meta.get("MRN") or "").strip() for r in self.results)
-        unit, per = ("patient" if has_mrn else "report"), {"Likely": 50, "Possible": 50, "Unlikely": 100}
-        import secrets as _secrets             # 1.8.8 F14: a new random draw each time; the seed is recorded in the
-        seed = _secrets.randbelow(10 ** 9)     # design (key file), so the draw can be reproduced from it
-        sample = review_sample(self.results, per, seed=seed, unit=unit, policy=self._policy())
-        design = sampling_design(self.results, sample, per, seed, unit, self._policy())
-        deid = bool(run_options().get("review_deid", True))         # 1.8.8 Q6: redaction ON by default
-        pv = review_privacy_preview(sample, self.results, self._policy(), unit, deid)
+        plan = services.plan_review_sample(self.results, self._policy(),
+                                           run_options().get("review_deid", True))   # Q6: redaction ON by default
+        pv, deid = plan.preview, plan.deid
         flags = ", ".join(f"{n} {c}" for c, n in sorted(pv["flags"].items())) or "none"
         if not messagebox.askyesno(
                 APP_NAME, "Privacy review before creating the reviewer workbook\n\n"
@@ -2071,7 +2022,7 @@ class AccioApp(ctk.CTk):
                 "text (redact, edit, or keep with a reason); your decisions are recorded in the key file. The workbook "
                 "is pseudonymised, not certified de-identified.\n\nContinue?"):
             return
-        items = review_privacy_items(sample, self.results, self._policy(), unit, deid)
+        items = plan.privacy_items
         privacy = self.privacy_review(items) if items else {"decisions": {}, "acknowledged_by": ""}
         if privacy is None:
             return
@@ -2082,20 +2033,18 @@ class AccioApp(ctk.CTk):
         if given is None:
             return
         try:
-            names = reviewer_names([x for x in given.split(",") if x.strip()] or [""])
-        except ReviewExportError as e:
+            files = services.review_sample_files(p, given, load_settings().get("key_dir") or None)
+        except services.InputError as e:
             return messagebox.showerror(APP_NAME, f"The review sample was NOT created.\n\n{e}")
-        save_settings(reviewers=", ".join(names))
-        wbs = reviewer_paths(p, names)
-        kdir = load_settings().get("key_dir") or None
-        kp = key_path_for(p, kdir)
-        warn = key_location_warnings(kp, p)
+        save_settings(reviewers=", ".join(files.names))
+        wbs, kp = files.workbooks, files.key_path
+        warn = files.key_warnings
         if warn and not messagebox.askyesno(
                 APP_NAME, "Where the key file will be saved:\n" + str(kp) + "\n\n• " + "\n• ".join(warn)
                 + "\n\nThe key file links review codes to MRNs. Choose another keys folder in Settings, or press Yes "
                 "to save it there anyway."):
             return
-        existing = [x.name for x in (*wbs, kp) if x.exists()]
+        existing = files.existing
         if existing and not messagebox.askyesno(
                 APP_NAME, "These files already exist:\n\n• " + "\n• ".join(existing) + "\n\nReplace BOTH? An "
                 "existing key file is the only link between review codes and patients for any workbook already sent "
@@ -2103,20 +2052,21 @@ class AccioApp(ctk.CTk):
                 "and pick another name."):
             return
         try:
-            out = export_review(sample, p, design, self.results, self._policy(),
-                                profile=self.current_profile(), deid=deid,
-                                overwrite=bool(existing), key_path=kp, reviewers=names, privacy_review=privacy)
+            out = services.create_review_sample(plan, p, self.results, self._policy(), self.current_profile(),
+                                                files, privacy, overwrite=bool(existing))
             _p, key_path = out
-        except ReviewExportLocked as e:       # 1.8.8 F11: name the file; nothing about re-running the analysis
+        except services.FileLockedError as e:      # 1.8.8 F11: name the file; nothing about re-running
             return messagebox.showerror(APP_NAME, f"The review sample was NOT created.\n\n{e}")
-        except ReviewExportIncomplete as e:    # files may be on disk in an unsafe state: say exactly what to do
+        except services.IncompleteError as e:      # files may be on disk in an unsafe state: say what to do
             return messagebox.showerror(APP_NAME, f"The review sample export did NOT complete.\n\n{e}")
-        except ReviewExportError as e:        # refused on purpose: nothing was written, nothing to open
+        except services.ServiceError as e:         # refused or failed and undone: nothing was written
             return messagebox.showerror(APP_NAME, "The review sample was NOT created (no file was written).\n\n"
                                         f"Reason: {e}\n\nCorrect what the reason describes (for a disk or "
                                         "permission problem: free space or choose another folder; for a sample "
                                         "problem: run the analysis again and check the duplicate policy in Run "
                                         "options), then press “Create review sample…” again.")
+        has_mrn = plan.unit == "patient"
+        sample = plan.sample
         unit = ("patients (all their eligible reports grouped for one patient-level label)" if has_mrn
                 else "reports")
         extra = ""
@@ -2150,70 +2100,26 @@ class AccioApp(ctk.CTk):
         return v if v in POLICIES else DEFAULT_POLICY
 
     def _labels_loaded(self, labels, key, unknown, design="Unknown", design_id="", workbook=None, states=None):
-        """Labels from a reviewer workbook. A workbook with review codes (mapping digest on its About sheet) is
-        only accepted with ITS key file (translate_verified); otherwise the import is refused and nothing -
-        labels, validation results, saved files - changes."""
-        from .research import (DESIGN_ACCIO, MAPPING_DIGEST, KeyMismatchError, provenance, read_design,
-                               translate_states, translate_verified)
-        workbook = workbook or {}
-        coded = bool(workbook.get(MAPPING_DIGEST))
-        prov, key_design = None, None
-
-        def refuse(why):
-            messagebox.showerror(APP_NAME, "The labels were NOT loaded; nothing was changed.\n\n" + why)
-
-        if design == DESIGN_ACCIO or coded:
+        """Labels from a reviewer workbook (services.load_reviewer_labels). A workbook with review codes is only
+        accepted with ITS key file; otherwise the import is refused and nothing - labels, validation results,
+        saved files - changes."""
+        kp = None
+        if services.needs_key_file(design, workbook):
             kp = filedialog.askopenfilename(title="Key file of this review sample (… Accio key (do not share).xlsx)",
-                                            filetypes=[("Excel", "*.xlsx")])
-            if not kp:
-                if coded:
-                    return refuse("This reviewer workbook shows review codes (RV-…). Its key file is needed to "
-                                  "know which patient each code is; choose the key file saved with it.")
-                prov = {"verified": False, "reasons": ["no key file given"]}
-            else:
-                try:
-                    d = read_design(kp)
-                except Exception as e:     # noqa: BLE001 - unreadable key: refused when codes need it
-                    if coded:
-                        return refuse(f"The key file could not be read: {e}")
-                    d = None
-                    prov = {"verified": False, "reasons": [f"key file could not be read: {e}"]}
-                if d is not None:
-                    try:
-                        labels = translate_verified(labels, d, {**workbook, "Design ID": design_id})
-                        states = translate_states(states, d, {**workbook, "Design ID": design_id}) if states \
-                            else None
-                    except KeyMismatchError as e:
-                        return refuse(f"{e}")
-                    key_design = d
-                    prov = provenance(d, self.results, self._policy(), labels, design_id, states)
-            if design == DESIGN_ACCIO and not prov["verified"]:
-                messagebox.showwarning(APP_NAME, "The labels could not be verified as Accio's review sample of "
-                                       "this analysis:\n\n• " + "\n• ".join(prov["reasons"]) +
-                                       "\n\nResults will be shown unweighted (labelled cases only).")
-            if design != DESIGN_ACCIO:
-                prov = None
-        if states is None:
-            states = {"labels": dict(labels), "indeterminate": set(), "conflicting": set(), "unrecognised": set(),
-                      "repeated": 0}
-        pinfo = self._profile_guard(labels, key)
-        if pinfo is None:
-            return
-        self.val = validate(self.results, labels, key, self._policy(), design, prov, states=states)
-        self.val["profile provenance"] = pinfo
-        self.ref_labels = None
-        self.val["unknown"] = unknown
-        self.labels1 = labels
-        # reviewer 1 as loaded: the second reviewer is verified against the SAME key and units
-        self.rater1 = {"key": key, "key_design": key_design, "design_id": design_id, "coded": coded,
-                       "workbook": workbook, "states": states or {"labels": dict(labels), "indeterminate": set(),
-                                                                  "conflicting": set(), "unrecognised": set(),
-                                                                  "repeated": 0},
-                       "design": design, "prov": prov}
+                                            filetypes=[("Excel", "*.xlsx")]) or None
+        try:
+            got = services.load_reviewer_labels(self.results, self._policy(), self.current_profile(), labels, key,
+                                                unknown, design, design_id, workbook, states, key_path=kp)
+        except services.RefusedError as e:          # profile guard: its own complete message
+            return messagebox.showerror(APP_NAME, str(e))
+        except services.ServiceError as e:
+            return messagebox.showerror(APP_NAME, "The labels were NOT loaded; nothing was changed.\n\n" + str(e))
+        if got.warning:
+            messagebox.showwarning(APP_NAME, got.warning)
+        self.val, self.ref_labels, self.labels1, self.rater1 = got.val, None, got.labels, got.rater1
         # 1.8.8 F3: with one reviewer the reference standard is that reviewer, and the report says so
         from .reference import REF_SINGLE
         self.rater2_states, self.adjudication, self.reference_choice = None, None, REF_SINGLE
-        self.val["reference"] = {"Reference standard": REF_SINGLE}
         for n in ("adjud_btn", "adjimp_btn", "ref_btn"):
             b = self.__dict__.get(n)
             if b is not None:
@@ -2285,60 +2191,19 @@ class AccioApp(ctk.CTk):
             LabelsDialog(self, p, self._rater2_loaded)
 
     def _rater2_loaded(self, labels, key, unknown, design="Unknown", design_id="", workbook=None, states=None):
-        """Second reviewer: accepted only through the same verified identity path as reviewer 1 (same key file,
-        same Design ID and review mapping), compared over the design's review units by internal ID."""
-        from .research import (KeyMismatchError, MAPPING_DIGEST, duplicate_submission, norm_id, rater_agreement,
-                               translate_states)
-        r1 = self.__dict__.get("rater1")
-
-        def refuse(why):
-            messagebox.showerror(APP_NAME, "The second reviewer's labels were NOT compared; nothing was "
-                                           "changed.\n\n" + why)
-        if not r1 or not self.val:
-            return refuse("Load the first reviewer's labels first.")
-        workbook = workbook or {}
-        if key != r1["key"]:
-            return refuse(f"Match both reviewers by the same identifier ({r1['key']}).")
-        states = states or {"labels": dict(labels), "indeterminate": set(), "conflicting": set(),
-                            "unrecognised": set(), "repeated": 0}
-        coded2 = bool(workbook.get(MAPPING_DIGEST))
-        if r1["coded"] != coded2:
-            return refuse("One workbook shows review codes and the other does not: they are not two copies of "
-                          "the same review sample.")
-        why = duplicate_submission(r1.get("workbook") or {}, workbook)
-        if why:
-            return refuse(why)
-        if (r1["design_id"] or design_id) and design_id != r1["design_id"]:
-            return refuse(f"The second workbook belongs to design {design_id or '(none)'}, the first to "
-                          f"{r1['design_id'] or '(none)'}.")
-        ids2 = [norm_id(x) for x in workbook.get("ids", [])]
-        if len(ids2) != len(set(ids2)):
-            return refuse("The second workbook lists a review ID more than once.")
-        if r1["key_design"] is not None:
-            try:                               # the key of reviewer 1 must also be the key of this workbook
-                states = translate_states(states, r1["key_design"], {**workbook, "Design ID": design_id})
-            except KeyMismatchError as e:
-                return refuse(str(e))
-            units = list(r1["key_design"].get("sampled", []))
-        elif r1["coded"]:
-            return refuse("The first reviewer's labels were loaded without a verified key file.")
-        else:                                  # legacy MRN workbooks: the units are the IDs listed in both
-            ids1 = [norm_id(x) for x in r1["workbook"].get("ids", [])]
-            if set(ids1) != set(ids2):
-                return refuse(f"The two workbooks list different review IDs ({len(set(ids1) - set(ids2))} only in "
-                              f"the first, {len(set(ids2) - set(ids1))} only in the second).")
-            units = ids1 or sorted(set(r1["states"]["labels"]) | set(states["labels"]))
-        ag = rater_agreement(r1["states"], states, units)
-        # Accio vs each reviewer (binary, units both reviewers labelled 1/0), as before
-        old = inter_rater(self.results, r1["states"]["labels"], states["labels"], key, self._policy())
-        ag["accio"] = {k: v for k, v in old.items() if k.startswith("Accio")}
-        ag["notes2"], ag["notes1"] = workbook.get("notes", {}), (r1["workbook"] or {}).get("notes", {})
-        self.val["inter_rater"] = ag
-        self.rater2_states = states
+        """Second reviewer (services.load_second_reviewer): accepted only through the same verified identity path
+        as reviewer 1 (same key file, same Design ID and review mapping)."""
+        try:
+            got = services.load_second_reviewer(self.results, self._policy(), self.__dict__.get("rater1"), self.val,
+                                                labels, key, design_id, workbook, states)
+        except services.ServiceError as e:
+            return messagebox.showerror(APP_NAME, "The second reviewer's labels were NOT compared; nothing was "
+                                                  "changed.\n\n" + str(e))
+        self.val["inter_rater"] = got.inter_rater
+        self.rater2_states = got.states
         # 1.8.8 F3: two reviewers -> the reference standard must be chosen explicitly (never silently reviewer 1)
         self.adjudication, self.reference_choice = None, None
-        self.val["reference"] = {"Reference standard": "NOT CHOSEN - choose it (Reference standard…) before "
-                                                       "saving the validation report"}
+        self.val["reference"] = {"Reference standard": services.NOT_CHOSEN}
         for n in ("adjud_btn", "adjimp_btn", "ref_btn"):   # plain lookup: Tk's __getattr__ would recurse
             b = self.__dict__.get(n)
             if b is not None:
@@ -2346,27 +2211,12 @@ class AccioApp(ctk.CTk):
         self._show_validation()
 
     def _profile_guard(self, labels, key):
-        """1.8.8 F9: a learned profile is never validated on its own training patients. Returns the provenance
-        record for the report, or None after telling the user why validation was refused."""
-        from .research import profile_provenance_status, training_overlap
-        prof = self.current_profile()
-        if prof is None:
-            return {}
-        st = profile_provenance_status(prof)
-        info = {"Profile provenance": st["text"]}
-        if st["status"] == "verified":
-            ov = training_overlap(prof, self.results, labels, key, self._policy())
-            if ov["checked"] and ov["overlap"]:
-                messagebox.showerror(APP_NAME, f"Validation refused; nothing was changed.\n\n{ov['overlap']} of the "
-                                               f"{ov['validation patients']} patients in these labels were used to "
-                                               f"learn the profile “{prof.name}”. Validate a learned profile only on "
-                                               "patients it was not trained on (a separate labelled sample).")
-                return None
-            info["Training / validation overlap"] = ("none (0 shared patients, checked with salted patient hashes)"
-                                                     if ov["checked"] else f"not checked: {ov['reason']}")
-        elif st["status"] == "unverified":
-            info["Training / validation overlap"] = "unknown (unverified learned profile)"
-        return info
+        """1.8.8 F9 (services.profile_guard): None after telling the user why validation was refused."""
+        try:
+            return services.profile_guard(self.current_profile(), self.results, labels, key, self._policy())
+        except services.RefusedError as e:
+            messagebox.showerror(APP_NAME, str(e))
+            return None
 
     def privacy_review(self, items):
         """Passage-level review of every flagged passage (PrivacyReviewDialog). None = cancelled."""
@@ -2376,34 +2226,20 @@ class AccioApp(ctk.CTk):
 
     def set_reference(self, choice):
         """Recompute validation against the chosen reference standard (Q4). Returns True when applied."""
-        from .reference import reference_states, reference_table
-        from .research import DESIGN_ACCIO, provenance
         r1 = self.__dict__.get("rater1")
         if not r1:
             return False
-        ag = (self.val or {}).get("inter_rater")
-        table = reference_table(ag, self.__dict__.get("adjudication")) if ag and "per_unit" in ag else None
         try:
-            st, disc = reference_states(choice, r1["states"], self.__dict__.get("rater2_states"), table,
-                                        bool(self.__dict__.get("adjudication")))
-        except ValueError as e:
+            val, labels = services.apply_reference(choice, self.results, self._policy(), self.current_profile(),
+                                                   self.val, r1, self.__dict__.get("rater2_states"),
+                                                   self.__dict__.get("adjudication"),
+                                                   self.__dict__.get("adjudication_id"))
+        except services.RefusedError as e:
+            messagebox.showerror(APP_NAME, str(e))
+            return False
+        except services.ServiceError as e:
             messagebox.showerror(APP_NAME, f"The reference standard was not changed.\n\n{e}")
             return False
-        labels = dict(st["labels"])
-        pinfo = self._profile_guard(labels, r1["key"])
-        if pinfo is None:
-            return False
-        prov = r1.get("prov")
-        if r1.get("key_design") is not None and r1.get("design") == DESIGN_ACCIO:
-            prov = provenance(r1["key_design"], self.results, self._policy(), labels, r1["design_id"], st)
-        val = validate(self.results, labels, r1["key"], self._policy(), r1.get("design", "Unknown"), prov, states=st)
-        val["unknown"] = (self.val or {}).get("unknown", 0)
-        if ag:
-            val["inter_rater"] = ag
-        if self.__dict__.get("adjudication_id"):
-            disc["Adjudication ID"] = self.adjudication_id
-        val["reference"], val["reference_table"] = disc, table
-        val["profile provenance"] = pinfo
         self.val, self.reference_choice, self.ref_labels = val, choice, labels
         self._autosave()
         self._show_validation()
@@ -2416,27 +2252,21 @@ class AccioApp(ctk.CTk):
         ReferenceDialog(self, CHOICES, self.reference_choice, self.set_reference)
 
     def load_adjudication(self):
-        """Import a completed adjudication workbook (verified, all-or-nothing; reference.import_adjudication)."""
-        from .reference import ADJ_ID, AdjudicationError, adjudication_units, import_adjudication
-        from .research import norm_id, review_codes
+        """Import a completed adjudication workbook (services.import_adjudication; verified, all-or-nothing)."""
         ag = (self.val or {}).get("inter_rater")
         if not ag or "per_unit" not in ag:
             return messagebox.showwarning(APP_NAME, "Load both reviewers first.")
-        kd = self.rater1.get("key_design")
-        codes = review_codes(kd) if kd else {}
-        inv = {norm_id(v): k for k, v in codes.items()}
         p = filedialog.askopenfilename(title="Completed adjudication workbook", filetypes=[("Excel", "*.xlsx")])
         if not p:
             return
-        expected = [inv.get(norm_id(k), k) if codes else k for k in adjudication_units(ag)]
         try:
-            res = import_adjudication(p, self.rater1.get("design_id", ""), expected)
-        except AdjudicationError as e:
+            decisions, adj_id, n = services.import_adjudication(p, self.val, self.rater1)
+        except services.InputError as e:
+            return messagebox.showwarning(APP_NAME, str(e))
+        except services.ServiceError as e:
             return messagebox.showerror(APP_NAME, str(e))
-        self.adjudication = {norm_id(codes[c]) if codes else c: v for c, v in res["decisions"].items()}
-        self.adjudication_id = res[ADJ_ID]
-        n = sum(v["status"] == "adjudicated" for v in self.adjudication.values())
-        messagebox.showinfo(APP_NAME, f"Adjudication {res[ADJ_ID]} imported and verified: {n} unit(s) decided, "
+        self.adjudication, self.adjudication_id = decisions, adj_id
+        messagebox.showinfo(APP_NAME, f"Adjudication {adj_id} imported and verified: {n} unit(s) decided, "
                                       f"{len(self.adjudication) - n} left unresolved (not counted as negative).\n\n"
                                       "Choose “Adjudicated reference” under Reference standard to validate against "
                                       "it. The reviewers' original labels are kept.")
@@ -2444,28 +2274,21 @@ class AccioApp(ctk.CTk):
             self.set_reference(self.reference_choice)
 
     def save_adjudication(self):
-        ag = (self.val or {}).get("inter_rater")
-        if not ag or "table" not in ag:
-            return messagebox.showwarning(APP_NAME, "Load both reviewers first.")
-        from .research import norm_id, review_codes
-        kd = self.rater1.get("key_design")
-        inv = {norm_id(v): k for k, v in review_codes(kd).items()} if kd else None
-        if inv is not None and any(norm_id(k) not in inv for k in ag["disagreements"]):
-            return messagebox.showerror(APP_NAME, "The adjudication workbook was NOT saved: a review unit has no "
-                                                  "review code in the key file (internal IDs are never written).")
+        try:
+            services.adjudication_shown_ids(self.val, self.__dict__.get("rater1"))
+        except services.InputError as e:
+            return messagebox.showwarning(APP_NAME, str(e))
+        except services.ServiceError as e:
+            return messagebox.showerror(APP_NAME, str(e))
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
                                          initialfile="Accio adjudication.xlsx")
         if not p:
             return
-        from .reference import adjudication_units
         try:
-            out = export_adjudication(ag, p, (lambda k: inv[norm_id(k)]) if inv is not None else (lambda k: k),
-                                      self.rater1.get("design_id", ""),
-                                      ag.get("notes1"), ag.get("notes2"), overwrite=True)
-        except (ReviewExportError, OSError) as e:
-            return messagebox.showerror(APP_NAME, f"The adjudication workbook was NOT saved.\n\n{e}")
-        flags = getattr(out, "privacy_flags", 0)
-        messagebox.showinfo(APP_NAME, f"{len(adjudication_units(ag))} units listed for adjudication. Nothing was "
+            _out, n, flags = services.export_adjudication_workbook(self.val, self.rater1, p)
+        except services.ServiceError as e:
+            return messagebox.showerror(APP_NAME, str(e))
+        messagebox.showinfo(APP_NAME, f"{n} units listed for adjudication. Nothing was "
                                       "decided automatically."
                             + (f"\n\nThe reviewers' notes copied into it contain {flags} possible identifier(s) "
                                "flagged by the automated check: read the notes before sharing the workbook."
@@ -2473,20 +2296,15 @@ class AccioApp(ctk.CTk):
         open_path(p)
 
     def learn_profile(self):
-        prof = self.current_profile()
-        if self.__dict__.get("rater2_states") is not None and not self.__dict__.get("reference_choice"):
-            return messagebox.showerror(APP_NAME, "Choose the reference standard first (Reference standard…): the "
-                                                  "learned profile records which labels it was trained on.")
-        labels = self.__dict__.get("ref_labels") or self.labels1
-        ref = (self.val or {}).get("reference", {}).get("Reference standard", "")
         try:
-            d, summary = learn_weights(self.results, labels, self.val["key"], prof, self._policy(),
-                                       label_source=ref, design_id=(self.__dict__.get("rater1") or {}).get(
-                                           "design_id", ""))
-        except ValueError as e:
+            path, d, summary = services.learn_profile(
+                self.results, self.val, self.__dict__.get("ref_labels") or self.labels1, self.current_profile(),
+                self._policy(), profiles_dir(), self.__dict__.get("rater1"), self.__dict__.get("rater2_states"),
+                self.__dict__.get("reference_choice"))
+        except services.RefusedError as e:
+            return messagebox.showerror(APP_NAME, str(e))
+        except services.ServiceError as e:
             return messagebox.showwarning(APP_NAME, str(e))
-        path = profiles_dir() / (safe_filename(d["name"]) + ".json")
-        Profile.from_dict(d).save(path)
         self.load_profiles(path)
         messagebox.showinfo(APP_NAME, f"Saved a new profile “{d['name']}” from {summary['n']} labelled reports "
                                       f"({summary['positives']} positive).\n\n"
@@ -2503,18 +2321,20 @@ class AccioApp(ctk.CTk):
         prof = self.current_profile()
         if not self.val or not prof:
             return
-        if self.__dict__.get("rater2_states") is not None and not self.__dict__.get("reference_choice"):
-            return messagebox.showerror(APP_NAME, "The validation report was NOT saved.\n\nTwo reviewers are "
-                                        "loaded: choose the reference standard first (Reference standard…): "
-                                        "reviewer 1, reviewer 2, agreed labels only, or the adjudicated reference.")
+        try:
+            services.require_reference(self.__dict__.get("rater2_states"), self.__dict__.get("reference_choice"),
+                                       "report")
+        except services.RefusedError as e:
+            return messagebox.showerror(APP_NAME, str(e))
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
                                          initialfile=f"Accio validation {datetime.now():%Y-%m-%d}.xlsx")
         if p:
             try:
-                export_validation(self.val, prof, p)
+                services.save_validation_report(self.val, prof, p, self.__dict__.get("rater2_states"),
+                                                self.__dict__.get("reference_choice"))
                 open_path(p)
-            except PermissionError:
-                messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
+            except services.ServiceError as e:
+                messagebox.showerror(APP_NAME, str(e))
 
     # ------------------------------------------------------------ methods page
     def _page_projects(self, page, hdr):
@@ -2846,62 +2666,23 @@ class AccioApp(ctk.CTk):
 
     def _worker(self, prof, is_table, src, out, mapping, sheet, inc, opts=None, extra=()):
         opts = opts or dict(RUN_DEFAULTS)
+
+        def prog(i, n):
+            if i % 25 == 0 or i == n:
+                self._ui(self._progress, i, n)
+
         try:
             t0 = datetime.now()
-            mode = {"Remove": "remove", "Mark": "mark"}.get(opts["dups"], "keep")
-            prep = prepare_reports(src, is_table, mapping if is_table else {}, sheet,
-                                   dup_mode=mode, patient_folders=self.__dict__.get("patient_folders", False))
-            reports, removed, flow = prep.reports, prep.removed, prep.flow
-            if not reports:
-                raise ValueError("No reports could be analysed in the selected input."
-                                 + (f"\n{len(prep.problems)} document(s) could not be read (scanned, empty, "
-                                    "password-protected or failed)." if prep.problems else ""))
-
-            def prog(i, n):
-                if i % 25 == 0 or i == n:
-                    self._ui(self._progress, i, n)
-
-            results = analyze_many(reports, prof, prog)
-            for k, xp in enumerate(extra, 1):
-                self._ui(lambda k=k, xp=xp: self.status.configure(
-                    text=f"Running extra profile {k} of {len(extra)}: {xp.name}…"))
-                for r, rep in zip(results, reports):
-                    x = analyze(rep[2], xp)
-                    r.others[xp.name] = {"class": x.classification, "score": x.score}
-            results, inc_info = guard_incomplete(results, prep.problems)
-            prep.info.update(inc_info)
-            flow["unreadable"] = len(prep.problems)
-            self._ui(lambda: self.status.configure(text="Writing Excel file…"))
-            run_info = {"Input": src, "Input type": "spreadsheet" if is_table else "folder of files",
-                        "Input SHA-256": sha256_file(src), "Sheet": sheet or "",
-                        "Column mapping": ", ".join(f"{k} = {v}" for k, v in mapping.items()
-                                                    if k in dict((r[0], 1) for r in ROLES)) if is_table else "",
-                        "Empty reports skipped": "n/a"}
-            if is_table:
-                run_info.update({
-                    "Header row": mapping.get("Header row", 1) or "none",
-                    "Also searched": ", ".join(mapping.get("Also search", [])) or "none",
-                    "Columns kept": ", ".join(mapping.get("Keep", [])) or "none",
-                    "Filters": describe_filters(mapping.get("Filters")) or "none",
-                    "Empty reports skipped": flow["empty"],
-                    "Reports excluded by filters": flow["filtered"]})
-            run_info.update(prep.info)
-            run_info["Duplicate policy (research analyses)"] = opts.get("policy", "exclude_confirmed")
-            try:
-                export(results, prof, out, include_text=inc, run_info=run_info, removed=removed, flow=flow,
-                       problems=prep.problems,
-                       deid=opts["deid"], pseudonymize=opts.get("pseudo", False), stable_pct=opts["stable_pct"], followup=opts["followup"])
-                self.run_info, self.inc_text = run_info, inc
-            except PermissionError:
-                raise PermissionError(f"Cannot write {out}.\nIs the file open in Excel? Close it and try again.")
+            run = services.run_analysis(prof, src, is_table, mapping, sheet, out, inc, opts, extra,
+                                        patient_folders=self.__dict__.get("patient_folders", False),
+                                        progress=prog,
+                                        stage=lambda t: self._ui(lambda t=t: self.status.configure(text=t)))
+            self.run_info, self.inc_text = run.run_info, inc
             secs = (datetime.now() - t0).total_seconds()
-            self.run_summary_lines = run_summary(results, flow, prep.problems, removed)
-            self._ui(self._done, results, out, secs)
-        except MemoryError:
-            traceback.print_exc()
-            self._ui(self._failed, MemoryError(
-                "The computer ran out of memory on this file.\n"
-                "Close other programs, turn off 'Include report text', or split the sheet and try again."))
+            self.run_summary_lines = run.summary
+            self._ui(self._done, run.results, out, secs)
+        except services.ServiceError as e:
+            self._ui(self._failed, e)
         except Exception as e:
             traceback.print_exc()
             self._ui(self._failed, e)

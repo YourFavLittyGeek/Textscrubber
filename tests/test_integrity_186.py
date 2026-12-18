@@ -238,7 +238,7 @@ def test_h1_gui_refuses_and_changes_nothing(tmp_path, monkeypatch, case):
     g = _gui()
     monkeypatch.setattr(g.filedialog, "askopenfilename",
                         lambda **kw: {"wrong design": str(k2), "no key": "", "edited key": str(k)}[case])
-    monkeypatch.setattr(g, "validate", lambda *a, **kw: pytest.fail("metrics computed from an unverified mapping"))
+    monkeypatch.setattr(g.services, "validate", lambda *a, **kw: pytest.fail("metrics computed from an unverified mapping"))
     app._labels_loaded({"RV-0001": True, "RV-0002": False}, REVIEW_ID, 0, DESIGN_ACCIO, d["Design ID"],
                        workbook=wb_info(w))
     assert [m[0] for m in msgs] == ["showerror"] and "NOT loaded" in msgs[0][1]
@@ -283,17 +283,17 @@ def test_m1_gui_shows_refusal_and_no_success(tmp_path, monkeypatch, case):
     app = _app(monkeypatch, res, msgs)
     out = tmp_path / "review.xlsx"
     monkeypatch.setattr(g.filedialog, "asksaveasfilename", lambda **kw: str(out))
-    real = g.export_review
+    real = g.services.export_review
 
     def broken(sample, path, design, results, policy, **kw):
         return real(*REFUSALS[case](sample, design, results, policy)[:1], path,
                     *REFUSALS[case](sample, design, results, policy)[1:], **kw)
-    monkeypatch.setattr(g, "export_review", broken)
+    monkeypatch.setattr(g.services, "export_review", broken)
     app.make_review_sample()
     assert [m[0] for m in msgs] == ["showerror"], msgs           # no success message, nothing opened
     assert "NOT created" in msgs[0][1] and "Reason:" in msgs[0][1]
     assert not out.exists() and not list(tmp_path.glob("*key*"))
-    monkeypatch.setattr(g, "export_review", real)                # the project is still usable
+    monkeypatch.setattr(g.services, "export_review", real)                # the project is still usable
     msgs.clear()
     app.make_review_sample()
     assert [m[0] for m in msgs] == ["showinfo", "open"] and out.exists()
