@@ -17,6 +17,11 @@ import sys
 import time
 from pathlib import Path
 
+for _s in (sys.stdout, sys.stderr):           # a Windows console code page cannot print every character
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "e2e_out").resolve()
 shutil.rmtree(OUT, ignore_errors=True)
 (OUT / "screens").mkdir(parents=True)
