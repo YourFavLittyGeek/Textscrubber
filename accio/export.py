@@ -465,36 +465,77 @@ def _agreement_sheet(ws, ag):
 
 
 def export_adjudication(ag, path, shown_id, design_id="", notes1=None, notes2=None, overwrite=False):
-    """Workbook listing every review unit on which the two reviewers did not give the same usable answer, for a
-    SEPARATE, explicit adjudication. IDs are the review codes the reviewers saw (shown_id maps internal ID ->
-    code); no MRN, crosswalk, Accio class or score. Nothing is resolved automatically: status 'pending' and an
-    empty final label until an adjudicator fills them in."""
+    """Workbook listing every review unit that needs adjudication under the reference-standard rules (reference.py:
+    reviewers disagree, one answer is missing or invalid; units NO reviewer answered stay unresolved and are not
+    listed). IDs are the review codes the reviewers saw; no MRN, crosswalk, Accio class or score. Each row carries
+    a random row check code; what was sent out is recorded in Accio's protected area (manifest) so the completed
+    workbook can be verified on import (import_adjudication). Nothing is resolved automatically.
+    1.8.8: written through a transaction (never half-written); reviewer notes are scanned for possible
+    identifiers and the count is returned as .privacy_flags."""
+    from .deid import privacy_scan
+    from .reference import ADJ_COLS, ADJ_ID, adjudication_units, new_manifest, save_manifest
+    from .transact import Transaction
     p = Path(path)
     if p.exists() and not overwrite:
         raise ReviewExportError(f"“{p.name}” already exists; it was not overwritten.")
     notes1, notes2 = notes1 or {}, notes2 or {}
+    per = {k: (a, b) for k, a, b in ag["per_unit"]}
+    units = adjudication_units(ag)
+    shown = [shown_id(k) for k in units]
+    m = new_manifest(design_id, shown, {shown_id(k): per[k][0] for k in units},
+                     {shown_id(k): per[k][1] for k in units})
     wb = Workbook()
     ws = wb.active
     ws.title = "Adjudication"
-    _header(ws, ["Review ID", "Reviewer 1 label", "Reviewer 2 label", "Reviewer 1 notes", "Reviewer 2 notes",
-                 "Adjudication status", "Final adjudicated label (1 / 0 / I)", "Adjudicator notes"],
-            [14, 16, 16, 40, 40, 18, 20, 40])
-    per = {k: (a, b) for k, a, b in ag["per_unit"]}
-    for k in ag["disagreements"]:
+    _header(ws, ADJ_COLS, [14, 14, 16, 16, 40, 40, 18, 20, 40, 14, 18])
+    flags = 0
+    for k, sid in zip(units, shown):
         a, b = per[k]
-        sid = shown_id(k)
-        _append(ws, [sid, a, b, notes1.get(norm_review(sid), ""), notes2.get(norm_review(sid), ""), "pending", "", ""])
+        n1, n2 = notes1.get(norm_review(sid), ""), notes2.get(norm_review(sid), "")
+        flags += len(privacy_scan(str(n1 or ""))) + len(privacy_scan(str(n2 or "")))
+        _append(ws, [sid, m["units"][norm_review(sid)]["token"], a, b, n1, n2, "pending", "", "", "", ""])
     ab = wb.create_sheet("About")
-    for row in (["Design ID", design_id], ["Units listed", len(ag["disagreements"])],
-                ["What is listed", "Every review unit where the reviewers' answers differ, or where either answer "
-                 "is missing or invalid."],
+    for row in ([ADJ_ID, m[ADJ_ID]], ["Design ID", design_id], ["Units listed", len(units)],
+                ["What is listed", "Every review unit where the reviewers' answers differ, or where one answer is "
+                 "missing or invalid. Units that no reviewer answered stay unresolved and are not listed."],
                 ["How to adjudicate", "Re-read the unit's reports in the reviewer workbook and decide using the "
                  "Protocol sheet. Do NOT take the majority, the later or the more senior answer automatically. "
-                 "Set the status to 'adjudicated' and enter 1, 0 or I."],
-                ["Privacy", "Review codes only; the link to patients is in the key file, which is not included."]):
+                 "For each row set the status to 'adjudicated' (enter 1, 0 or I and the reason) or to 'not "
+                 "adjudicated' (the unit stays unresolved). Do not edit the Review ID, row check or reviewer "
+                 "columns; sort whole rows only."],
+                ["Privacy", "Review codes only; the link to patients is in the key file, which is not included. "
+                 f"Reviewer notes copied here were checked automatically: {flags} possible identifier(s) flagged. "
+                 "Check the notes before sharing."]):
         _append(ab, row)
-    wb.save(p)
-    return p
+    try:
+        tx = Transaction("adjudication export", {"adjudication": p})
+    except OSError as e:
+        raise ReviewExportError(f"Cannot prepare the export ({type(e).__name__}: {e}); nothing was written.") from e
+    try:
+        wb.save(tx.new_path("adjudication"))
+        tx.generated()
+        tx.set_state("validated")
+        tx.preserve_originals(overwrite)
+        tx.publish()
+        save_manifest(m)
+    except BaseException as e:
+        problems = tx.rollback()
+        if problems:
+            raise ReviewExportIncomplete("The adjudication workbook export could not be undone: " + "; ".join(problems)
+                                         + f". Recovery folder: “{tx.dir}”.") from e
+        tx.discard()
+        if isinstance(e, OSError):
+            raise ReviewExportError(f"Writing the adjudication workbook failed ({type(e).__name__}: {e}); "
+                                    "nothing was changed.") from e
+        raise
+    info = tx.finish()
+
+    class _P(type(p)):
+        pass
+    out = _P(p)
+    out.privacy_flags, out.adjudication_id, out.cleanup_error = flags, m[ADJ_ID], info["cleanup_error"]
+    out.previous_dir = info["previous_dir"]
+    return out
 
 
 def norm_review(v):
@@ -509,6 +550,7 @@ def _pct(t):
 
 def export_validation(val, profile, path):
     wb = Workbook()
+    wb_ref_table = val.get("reference_table")
     ws = wb.active
     ws.title = "Validation"
     ws.column_dimensions["A"].width = 26
@@ -518,6 +560,10 @@ def export_validation(val, profile, path):
     ws["A1"].font = Font(bold=True, size=15, color=NAVY)
     ws["A2"] = (f"{val['matched']} of {val['labels']} labelled reports matched by {val['key']}.  "
                 "Proportions with Wilson 95 % confidence intervals.")
+    _append(ws, [])
+    ref = val.get("reference") or {"Reference standard": "Not recorded (labels of the reviewer loaded)"}
+    for k, v in ref.items():                     # 1.8.8 F3: the report always names its reference standard
+        _append(ws, [k, str(v)])
     _append(ws, [])
     _append(ws, ["Metric", "Likely = positive", "Likely or Possible = positive"])
     for c in ws[ws._current_row]:
@@ -602,6 +648,13 @@ def export_validation(val, profile, path):
 
     if val.get("inter_rater"):
         _agreement_sheet(wb.create_sheet("Inter-rater"), val["inter_rater"])
+    if wb_ref_table:                             # 1.8.8 F3: source of every final label, originals kept
+        rs = wb.create_sheet("Reference standard")
+        _header(rs, ["Review unit", "Reviewer 1", "Reviewer 2", "Final label", "Source", "Adjudication reason",
+                     "Date", "Adjudicator"], [24, 11, 11, 11, 40, 50, 12, 16])
+        for r in wb_ref_table:
+            _append(rs, [r["unit"], r["Reviewer 1"], r["Reviewer 2"], r["final"] or "unresolved", r["source"],
+                         r["reason"], r["date"], r["adjudicator"]])
 
     er = wb.create_sheet("Disagreements")
     _header(er, ["MRN", "Accession", "Reference", "Accio", "Score", "Concepts found", "Key evidence", "Report"],

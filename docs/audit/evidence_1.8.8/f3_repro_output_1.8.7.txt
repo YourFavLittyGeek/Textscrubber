@@ -1,0 +1,5 @@
+Accio 1.8.7 tree: rc
+Labels used for validation after loading 2 reviewers: reviewer 1's
+Reference standard recorded in the results: NONE (not disclosed)
+Adjudication import available: False
+Save validation report without choosing a reference: saved

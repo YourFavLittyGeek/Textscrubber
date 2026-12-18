@@ -1,0 +1,5 @@
+Accio 1.8.7 tree: Textscrubber
+Labels used for validation after loading 2 reviewers: reviewer 1's
+Reference standard recorded in the results: {'Reference standard': 'NOT CHOSEN - choose it (Reference standard…) before saving the validation report'}
+Adjudication import available: True
+Save validation report without choosing a reference: REFUSED

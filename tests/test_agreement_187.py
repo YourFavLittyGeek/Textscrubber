@@ -211,7 +211,9 @@ def test_gui_second_reviewer_verified_and_counted(tmp_path, monkeypatch):
     app.save_adjudication()
     rows = list(load_workbook(out)["Adjudication"].iter_rows(values_only=True))
     assert len(rows) == 4 and all(str(r[0]).startswith("RV-") for r in rows[1:])
-    assert {r[5] for r in rows[1:]} == {"pending"} and {r[6] for r in rows[1:]} == {None}
+    h = list(rows[0])                                       # 1.8.8: columns found by name (row check column added)
+    st_i, fin_i = h.index("Adjudication status"), h.index("Final adjudicated label (1 / 0 / I)")
+    assert {r[st_i] for r in rows[1:]} == {"pending"} and {r[fin_i] for r in rows[1:]} == {None}
     text = " ".join(str(c) for ws in load_workbook(out).worksheets for r in ws.iter_rows(values_only=True)
                     for c in r if c is not None)
     for leak in ("M111", "M222", "M333", "M444", "(no MRN)", "Likely", "Crosswalk"):

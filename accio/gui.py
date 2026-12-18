@@ -1445,6 +1445,32 @@ class ProfileEditor(ctk.CTkToplevel):
 # --------------------------------------------------------------------------- #
 # Main window
 # --------------------------------------------------------------------------- #
+class ReferenceDialog(ctk.CTkToplevel):
+    """Choose the reference standard for validation (1.8.8 F3). The choice is written into the report."""
+
+    def __init__(self, master, choices, current, on_done):
+        super().__init__(master)
+        self.title("Reference standard")
+        self.on_done = on_done
+        self.var = tk.StringVar(value=current or "")
+        ctk.CTkLabel(self, text="Validate Accio against which labels?", font=F(14, "bold")).pack(
+            anchor="w", padx=18, pady=(16, 8))
+        for c in choices:
+            ctk.CTkRadioButton(self, text=c, variable=self.var, value=c, font=F(12)).pack(anchor="w", padx=24, pady=3)
+        ctk.CTkLabel(self, text="Units without a final label are left out (never counted as negative). The report "
+                     "names the reference used.", font=F(11), wraplength=460, justify="left").pack(
+            anchor="w", padx=18, pady=(10, 6))
+        accent_button(self, "Use this reference", self._ok, width=180).pack(anchor="e", padx=18, pady=(4, 16))
+        self.transient(master)
+        self.grab_set()
+
+    def _ok(self):
+        if not self.var.get():
+            return messagebox.showwarning(APP_NAME, "Choose one of the options.", parent=self)
+        if self.on_done(self.var.get()):
+            self.destroy()
+
+
 class AccioApp(ctk.CTk):
     PAGES = (("Analyze", "analyze", "Analyze reports", "Choose a search profile, load your reports and run."),
              ("Single report", "report", "Single report", "Paste one report to test and fine-tune the active profile."),
@@ -1819,6 +1845,10 @@ class AccioApp(ctk.CTk):
         self.adjud_btn = ghost_button(bb, "Disagreements for adjudication…", self.save_adjudication,
                                       state="disabled")
         self.adjud_btn.pack(side="left", padx=(0, 8))
+        self.adjimp_btn = ghost_button(bb, "Load adjudication…", self.load_adjudication, state="disabled")
+        self.adjimp_btn.pack(side="left", padx=(0, 8))
+        self.ref_btn = ghost_button(bb, "Reference standard…", self.choose_reference, state="disabled")
+        self.ref_btn.pack(side="left", padx=(0, 8))
         self.learn_btn = ghost_button(bb, "Learn weights → new profile", self.learn_profile, state="disabled")
         self.learn_btn.pack(side="left")
 
@@ -2021,7 +2051,16 @@ class AccioApp(ctk.CTk):
         self.rater1 = {"key": key, "key_design": key_design, "design_id": design_id, "coded": coded,
                        "workbook": workbook, "states": states or {"labels": dict(labels), "indeterminate": set(),
                                                                   "conflicting": set(), "unrecognised": set(),
-                                                                  "repeated": 0}}
+                                                                  "repeated": 0},
+                       "design": design, "prov": prov}
+        # 1.8.8 F3: with one reviewer the reference standard is that reviewer, and the report says so
+        from .reference import REF_SINGLE
+        self.rater2_states, self.adjudication, self.reference_choice = None, None, REF_SINGLE
+        self.val["reference"] = {"Reference standard": REF_SINGLE}
+        for n in ("adjud_btn", "adjimp_btn", "ref_btn"):
+            b = self.__dict__.get(n)
+            if b is not None:
+                b.configure(state="disabled")
         self.val_save_btn.configure(state="normal")
         self.rater2_btn.configure(state="normal")
         self.learn_btn.configure(state="normal")
@@ -2054,7 +2093,9 @@ class AccioApp(ctk.CTk):
                                         "(counts = estimated cases; 95 % CI by bootstrap)." if weighted else
                                         ("\n" + self.val["weighted_note"] if self.val.get("weighted_note")
                                          and self.val_w.get() else ""))
-                                     + self._ir_text())
+                                     + self._ir_text()
+                                     + ("\nReference standard: " + self.val["reference"]["Reference standard"]
+                                        if self.val.get("reference") else ""))
 
     def _label_counts_text(self):
         lc = (self.val or {}).get("label counts")
@@ -2134,10 +2175,80 @@ class AccioApp(ctk.CTk):
         ag["notes2"], ag["notes1"] = workbook.get("notes", {}), (r1["workbook"] or {}).get("notes", {})
         self.val["inter_rater"] = ag
         self.rater2_states = states
-        btn = self.__dict__.get("adjud_btn")     # (plain lookup: Tk's __getattr__ would recurse before setup)
-        if btn is not None:
-            btn.configure(state="normal")
+        # 1.8.8 F3: two reviewers -> the reference standard must be chosen explicitly (never silently reviewer 1)
+        self.adjudication, self.reference_choice = None, None
+        self.val["reference"] = {"Reference standard": "NOT CHOSEN - choose it (Reference standard…) before "
+                                                       "saving the validation report"}
+        for n in ("adjud_btn", "adjimp_btn", "ref_btn"):   # plain lookup: Tk's __getattr__ would recurse
+            b = self.__dict__.get(n)
+            if b is not None:
+                b.configure(state="normal")
         self._show_validation()
+
+    def set_reference(self, choice):
+        """Recompute validation against the chosen reference standard (Q4). Returns True when applied."""
+        from .reference import reference_states, reference_table
+        from .research import DESIGN_ACCIO, provenance
+        r1 = self.__dict__.get("rater1")
+        if not r1:
+            return False
+        ag = (self.val or {}).get("inter_rater")
+        table = reference_table(ag, self.__dict__.get("adjudication")) if ag and "per_unit" in ag else None
+        try:
+            st, disc = reference_states(choice, r1["states"], self.__dict__.get("rater2_states"), table,
+                                        bool(self.__dict__.get("adjudication")))
+        except ValueError as e:
+            messagebox.showerror(APP_NAME, f"The reference standard was not changed.\n\n{e}")
+            return False
+        labels = dict(st["labels"])
+        prov = r1.get("prov")
+        if r1.get("key_design") is not None and r1.get("design") == DESIGN_ACCIO:
+            prov = provenance(r1["key_design"], self.results, self._policy(), labels, r1["design_id"], st)
+        val = validate(self.results, labels, r1["key"], self._policy(), r1.get("design", "Unknown"), prov, states=st)
+        val["unknown"] = (self.val or {}).get("unknown", 0)
+        if ag:
+            val["inter_rater"] = ag
+        if self.__dict__.get("adjudication_id"):
+            disc["Adjudication ID"] = self.adjudication_id
+        val["reference"], val["reference_table"] = disc, table
+        self.val, self.reference_choice = val, choice
+        self._autosave()
+        self._show_validation()
+        return True
+
+    def choose_reference(self):
+        from .reference import CHOICES
+        if self.__dict__.get("rater2_states") is None:
+            return messagebox.showinfo(APP_NAME, "With one reviewer, the reference standard is that reviewer's labels.")
+        ReferenceDialog(self, CHOICES, self.reference_choice, self.set_reference)
+
+    def load_adjudication(self):
+        """Import a completed adjudication workbook (verified, all-or-nothing; reference.import_adjudication)."""
+        from .reference import ADJ_ID, AdjudicationError, adjudication_units, import_adjudication
+        from .research import norm_id, review_codes
+        ag = (self.val or {}).get("inter_rater")
+        if not ag or "per_unit" not in ag:
+            return messagebox.showwarning(APP_NAME, "Load both reviewers first.")
+        kd = self.rater1.get("key_design")
+        codes = review_codes(kd) if kd else {}
+        inv = {norm_id(v): k for k, v in codes.items()}
+        p = filedialog.askopenfilename(title="Completed adjudication workbook", filetypes=[("Excel", "*.xlsx")])
+        if not p:
+            return
+        expected = [inv.get(norm_id(k), k) if codes else k for k in adjudication_units(ag)]
+        try:
+            res = import_adjudication(p, self.rater1.get("design_id", ""), expected)
+        except AdjudicationError as e:
+            return messagebox.showerror(APP_NAME, str(e))
+        self.adjudication = {norm_id(codes[c]) if codes else c: v for c, v in res["decisions"].items()}
+        self.adjudication_id = res[ADJ_ID]
+        n = sum(v["status"] == "adjudicated" for v in self.adjudication.values())
+        messagebox.showinfo(APP_NAME, f"Adjudication {res[ADJ_ID]} imported and verified: {n} unit(s) decided, "
+                                      f"{len(self.adjudication) - n} left unresolved (not counted as negative).\n\n"
+                                      "Choose “Adjudicated reference” under Reference standard to validate against "
+                                      "it. The reviewers' original labels are kept.")
+        if self.reference_choice:
+            self.set_reference(self.reference_choice)
 
     def save_adjudication(self):
         ag = (self.val or {}).get("inter_rater")
@@ -2153,14 +2264,19 @@ class AccioApp(ctk.CTk):
                                          initialfile="Accio adjudication.xlsx")
         if not p:
             return
+        from .reference import adjudication_units
         try:
-            export_adjudication(ag, p, (lambda k: inv[norm_id(k)]) if inv is not None else (lambda k: k),
-                                self.rater1.get("design_id", ""),
-                                ag.get("notes1"), ag.get("notes2"), overwrite=True)
+            out = export_adjudication(ag, p, (lambda k: inv[norm_id(k)]) if inv is not None else (lambda k: k),
+                                      self.rater1.get("design_id", ""),
+                                      ag.get("notes1"), ag.get("notes2"), overwrite=True)
         except (ReviewExportError, OSError) as e:
             return messagebox.showerror(APP_NAME, f"The adjudication workbook was NOT saved.\n\n{e}")
-        messagebox.showinfo(APP_NAME, f"{len(ag['disagreements'])} units listed for adjudication. Nothing was "
-                                      "decided automatically.")
+        flags = getattr(out, "privacy_flags", 0)
+        messagebox.showinfo(APP_NAME, f"{len(adjudication_units(ag))} units listed for adjudication. Nothing was "
+                                      "decided automatically."
+                            + (f"\n\nThe reviewers' notes copied into it contain {flags} possible identifier(s) "
+                               "flagged by the automated check: read the notes before sharing the workbook."
+                               if flags else ""))
         open_path(p)
 
     def learn_profile(self):
@@ -2187,6 +2303,10 @@ class AccioApp(ctk.CTk):
         prof = self.current_profile()
         if not self.val or not prof:
             return
+        if self.__dict__.get("rater2_states") is not None and not self.__dict__.get("reference_choice"):
+            return messagebox.showerror(APP_NAME, "The validation report was NOT saved.\n\nTwo reviewers are "
+                                        "loaded: choose the reference standard first (Reference standard…): "
+                                        "reviewer 1, reviewer 2, agreed labels only, or the adjudicated reference.")
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
                                          initialfile=f"Accio validation {datetime.now():%Y-%m-%d}.xlsx")
         if p:
