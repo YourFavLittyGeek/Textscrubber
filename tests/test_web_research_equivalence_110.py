@@ -5,6 +5,7 @@ Web side: the HTTP API. Same synthetic inputs, same options, same sampling seed 
 (classification, scores, measurements, duplicates, sample, weights, reviewer metrics, adjudication, reference,
 learned profile, Excel results). Synthetic data only."""
 import json
+import re
 import types
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from openpyxl import load_workbook  # noqa: E402
 
 from test_web_api_110 import DEMO, MAPPING, PROFILE, upload, wait, web  # noqa: E402,F401
 
+STAMP = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?")
 RUN_INFO_VARIES = {"Run date", "Output file", "Elapsed", "Run time"}
 
 
@@ -92,7 +94,9 @@ def _sheet_values(path, skip_sheets=("About", "Run information")):
     for ws in wb.worksheets:
         if ws.title in skip_sheets:
             continue
-        out[ws.title] = [tuple(r) for r in ws.iter_rows(values_only=True)]
+        # the time a workbook was written ("Generated 2026-12-18 13:07", Run date) differs between the two runs
+        out[ws.title] = [tuple(STAMP.sub("<time>", v) if isinstance(v, str) else v for v in r)
+                         for r in ws.iter_rows(values_only=True)]
     wb.close()
     return out
 
