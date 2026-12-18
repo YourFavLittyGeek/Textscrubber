@@ -42,6 +42,9 @@ def main():
     ap.add_argument("--deid", action="store_true", help="de-identify report text in the Excel file")
     ap.add_argument("--also-profile", action="append", default=[], help="another profile to run (repeatable)")
     ap.add_argument("--no-text", action="store_true", help="do not copy full report text into Excel")
+    ap.add_argument("--patient-folders", action="store_true",
+                    help="folder input: each subfolder is one patient, named by MRN (file names starting with "
+                         "a year-first date give the report date)")
     a = ap.parse_args()
 
     prof = Profile.load(a.profile)
@@ -56,7 +59,8 @@ def main():
         "Report text": a.text_col, "MRN": a.id_col, "Accession": a.accession_col, "Report date": a.date_col,
         "Exam": a.exam_col, "Also search": a.also_text, "Keep": a.keep, "Header row": a.header_row,
         "Filters": filters, "Date order": a.date_order}
-    prep = prepare_reports(src, not src.is_dir(), mapping, a.sheet, a.date_order, a.duplicates)
+    prep = prepare_reports(src, not src.is_dir(), mapping, a.sheet, a.date_order, a.duplicates,
+                           patient_folders=a.patient_folders)
     reports, removed, flow = prep.reports, prep.removed, prep.flow
     for p in prep.problems:
         print(f"not analysed: {p['File']}: {p['Status']} {p['Detail']}")

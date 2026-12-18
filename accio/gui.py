@@ -21,7 +21,7 @@ from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Pr
 from .export import (ReviewExportError, ReviewExportIncomplete, ReviewExportLocked, export, export_adjudication, export_review,
                      export_validation, key_path_for, review_privacy_items, review_privacy_preview, reviewer_names,
                      reviewer_paths)
-from .pipeline import guard_incomplete, prepare_reports
+from .pipeline import guard_incomplete, prepare_reports, run_summary
 from .transact import key_location_warnings, list_incomplete, recover
 from .research import (DESIGNS, collect_label_states, inter_rater, label_column_problem, learn_weights, parse_label,
                        review_sample, sampling_design,
@@ -1580,15 +1580,29 @@ class ReferenceDialog(ctk.CTkToplevel):
 
 
 class AccioApp(ctk.CTk):
-    PAGES = (("Analyze", "analyze", "Analyze reports", "Choose a search profile, load your reports and run."),
-             ("Single report", "report", "Single report", "Paste one report to test and fine-tune the active profile."),
-             ("Validate", "validate", "Validate", "Measure Accio against expert labels — sensitivity, specificity, PPV, κ."),
-             ("Methods", "methods", "Methods", "Auto-generated description of the active profile, ready to adapt."))
+    # 1.9: the application is organised around the research workflow, in the order a study uses it
+    PAGES = (("Projects", "methods", "Projects",
+              "A project keeps the results, the run details and the settings of one study together."),
+             ("Import & Process", "analyze", "Import & Process",
+              "Choose a search profile, choose your reports, run. Shows what was read, what failed, what to check."),
+             ("Explore Cohort", "report", "Explore Cohort",
+              "Every report with its classification. Search, filter and read the evidence."),
+             ("Research & Validation", "validate", "Research & Validation",
+              "Blinded review sample, expert labels, agreement and accuracy against a reference standard."),
+             ("Export & Reports", "methods", "Export & Reports",
+              "The Excel results, the validation report and a methods paragraph for your paper."),
+             ("Test a profile", "report", "Test a profile",
+              "Paste one report to see how the active profile reads it, before running a whole study."))
+    PAGE_BUILDERS = {"Projects": "_page_projects", "Import & Process": "_page_import",
+                     "Explore Cohort": "_page_explore", "Research & Validation": "_page_validate",
+                     "Export & Reports": "_page_export", "Test a profile": "_page_single"}
+    HOME = "Import & Process"
 
     def __init__(self):
         self.settings = load_settings()
         ctk.set_appearance_mode(self.settings.get("theme", "dark"))
         super().__init__(fg_color=BG)
+        _IMG_CACHE.clear()            # icons belong to one Tk interpreter; a new window needs its own
         set_window_icon(self)
         self.hi = self._get_window_scaling() >= 1.5
         self.title("Accio")
@@ -1623,10 +1637,13 @@ class AccioApp(ctk.CTk):
             hline(outer)
             wrap = ctk.CTkFrame(outer, fg_color="transparent")
             wrap.pack(fill="both", expand=True, padx=28, pady=(22, 22))
-            getattr(self, "_page_" + name.split()[0].lower())(wrap, right)
+            getattr(self, self.PAGE_BUILDERS[name])(wrap, right)
+            if not right.winfo_children():       # an empty frame defaults to 200 px and pushed the title down
+                right.configure(width=1, height=1)
             self.pages[name] = outer
         style_ttk(self)
-        self.show_page("Analyze")
+        self.show_page(self.HOME)
+        self._update_project_info()
         self.load_profiles(Path(self.settings["profile"]) if self.settings.get("profile") else None)
         self._update_source_label()
         self.after(100, self._poll)
@@ -1690,7 +1707,7 @@ class AccioApp(ctk.CTk):
 
     # ------------------------------------------------------------ sidebar (Percival #side)
     def _build_sidebar(self):
-        sb = ctk.CTkFrame(self, width=216, corner_radius=0, fg_color=SIDE)
+        sb = ctk.CTkFrame(self, width=250, corner_radius=0, fg_color=SIDE)
         sb.grid(row=0, column=0, sticky="nsw")
         sb.pack_propagate(False)
         brand = ctk.CTkFrame(sb, fg_color="transparent")
@@ -1708,6 +1725,9 @@ class AccioApp(ctk.CTk):
                                                                                          pady=(4, 4))
         self.nav = {}
         for name, icon, _t1, _t2 in self.PAGES:
+            if name == "Test a profile":
+                ctk.CTkLabel(sb, text="TOOLS", font=F(11), text_color=MUTED, anchor="w").pack(fill="x", padx=20,
+                                                                                         pady=(14, 4))
             b = ctk.CTkButton(sb, text=f"  {name}", anchor="w", height=36, corner_radius=8, compound="left",
                               fg_color="transparent", hover_color=CARD2, text_color=INK2, font=F(14),
                               command=lambda n=name: self.show_page(n))
@@ -1729,9 +1749,6 @@ class AccioApp(ctk.CTk):
         if self.settings.get("autosave", True):
             self.autosave_sw.select()
         self.autosave_sw.pack(fill="x", padx=8, pady=(8, 0))
-        ctk.CTkButton(foot, text="Key files folder…", font=F(12), height=26, fg_color="transparent",
-                      text_color=INK2, hover_color=CARD2, anchor="w",
-                      command=self.choose_key_dir).pack(fill="x", padx=8, pady=(4, 0))
         hline(foot, pady=(12, 8))
         ctk.CTkLabel(foot, text="Developed by", font=ctk.CTkFont(family=FONT, size=10, slant="italic"),
                      text_color=MUTED, anchor="w", height=14).pack(fill="x", padx=8)
@@ -1755,15 +1772,11 @@ class AccioApp(ctk.CTk):
         self.theme_seg.set("☾  Dark" if mode == "dark" else "☀  Light")
         ctk.set_appearance_mode(mode)
         save_settings(theme=mode)
-        self.after(50, lambda: (style_ttk(self), self.show_page(getattr(self, "current_page", "Analyze"))))
+        self.after(50, lambda: (style_ttk(self), self.show_page(getattr(self, "current_page", self.HOME))))
 
     # ------------------------------------------------------------ analyze page
-    def _page_analyze(self, page, hdr):
-        self.open_btn = ghost_button(hdr, "Open Excel results", lambda: open_path(self.last_output), width=150,
-                                     state="disabled")
-        self.open_btn.pack(side="right")
-        ghost_button(hdr, "Save project", self.save_project_as, width=110).pack(side="right", padx=(0, 8))
-        ghost_button(hdr, "Open project", self.open_project, width=110).pack(side="right", padx=(0, 8))
+    def _page_import(self, page, hdr):
+        ghost_button(hdr, "Explore cohort →", lambda: self.show_page("Explore Cohort"), width=150).pack(side="right")
 
         steps = ctk.CTkFrame(page, fg_color="transparent")
         steps.pack(fill="x")
@@ -1857,7 +1870,23 @@ class AccioApp(ctk.CTk):
             sub.pack(anchor="w")
             self.stat[key] = (num, sub, cap)
 
-        # results
+        # what happened in the last run: read, analysed, failed, needs review (never hidden)
+        sumc = card(page)
+        sumc.pack(fill="both", expand=True)
+        ctk.CTkLabel(sumc, text="Last run", font=F(15, "bold"), text_color=TEXT).pack(anchor="w", padx=18,
+                                                                                      pady=(14, 4))
+        self.status = ctk.CTkLabel(sumc, text="Nothing run yet. Ctrl+O choose reports · Ctrl+R run.", font=F(12),
+                                   text_color=MUTED, anchor="w", justify="left", wraplength=1000)
+        self.status.pack(fill="x", padx=18)
+        hline(sumc, pady=(8, 0))
+        self.run_summary = ThemedText(sumc, mono=True, size=11, state="disabled", height=8)
+        self.run_summary.pack(fill="both", expand=True, padx=4, pady=(0, 6))
+        self._mode_changed(save=False)
+
+    # ------------------------------------------------------------ explore page
+    def _page_explore(self, page, hdr):
+        self.explore_count = ctk.CTkLabel(hdr, text="", font=F(12), text_color=MUTED)
+        self.explore_count.pack(side="right")
         res = card(page)
         res.pack(fill="both", expand=True)
         bar = ctk.CTkFrame(res, fg_color="transparent")
@@ -1870,8 +1899,8 @@ class AccioApp(ctk.CTk):
         self.search.pack(side="right")
         self.search.bind("<KeyRelease>", lambda e: self._fill_tree())
         hline(res)
-        cols = ("MRN", "Accession", "Report date", "Classification", "Score", "Concepts found")
-        frame, self.tree = make_tree(res, cols, (130, 140, 130, 130, 70, 540))
+        cols = ("MRN", "Accession", "Report date", "Classification", "Score", "Source", "Concepts found")
+        frame, self.tree = make_tree(res, cols, (110, 110, 110, 110, 60, 230, 420))
         frame.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         for c in cols:
             self.tree.heading(c, text=c, command=lambda c=c: self._sort(c))
@@ -1879,11 +1908,10 @@ class AccioApp(ctk.CTk):
         self.tree.bind("<Return>", self._open_report)
         self.tree.bind("<Control-c>", self._copy_ids)
         hline(res)
-        self.status = ctk.CTkLabel(res, text="Double-click (or Enter) to read a report · Ctrl+C copies selected MRNs · "
-                                        "Ctrl+O open · Ctrl+R run · Ctrl+S save project · Ctrl+F search",
-                                   font=F(12), text_color=MUTED, anchor="w")
-        self.status.pack(fill="x", padx=18, pady=8)
-        self._mode_changed(save=False)
+        ctk.CTkLabel(res, text="Double-click (or Enter) to read a report with its highlighted evidence · Ctrl+C copies "
+                     "the selected MRNs · Ctrl+F search. Patient timelines and size follow-up are in the Excel "
+                     "results (Patients, Follow-up, Timeline sheets).", font=F(12), text_color=MUTED, anchor="w",
+                     justify="left", wraplength=1000).pack(fill="x", padx=18, pady=8)
 
     # ------------------------------------------------------------ single report page
     def _page_single(self, page, hdr):
@@ -1950,6 +1978,14 @@ class AccioApp(ctk.CTk):
         ghost_button(bb, "Load labels…", self.load_labels).pack(side="left")
         self.rater2_btn = ghost_button(bb, "Load second reviewer…", self.load_second_rater, state="disabled")
         self.rater2_btn.pack(side="left", padx=8)
+        # 1.9: these did not fit in the half-width card (clipped or off screen); they get their own row
+        c3 = card(page)
+        c3.pack(fill="x", pady=(14, 0))
+        step_title(c3, 3, "Disagreements, reference standard, learning",
+                   "With two reviewers: send the disagreements for adjudication, load the decisions, then choose "
+                   "the reference standard. Nothing is decided automatically.")
+        bb = ctk.CTkFrame(c3, fg_color="transparent")
+        bb.pack(anchor="w", padx=18, pady=(10, 16))
         self.adjud_btn = ghost_button(bb, "Disagreements for adjudication…", self.save_adjudication,
                                       state="disabled")
         self.adjud_btn.pack(side="left", padx=(0, 8))
@@ -1961,7 +1997,7 @@ class AccioApp(ctk.CTk):
         self.learn_btn.pack(side="left")
 
         res = card(page)
-        res.pack(fill="both", expand=True, pady=(18, 0))
+        res.pack(fill="both", expand=True, pady=(14, 0))
         bar = ctk.CTkFrame(res, fg_color="transparent")
         bar.pack(fill="x", padx=18, pady=(14, 6))
         ctk.CTkLabel(bar, text="Agreement with the reference standard", font=F(15, "bold"),
@@ -1986,7 +2022,7 @@ class AccioApp(ctk.CTk):
             t.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
             n = ctk.CTkLabel(t, text="—", font=F(24, "bold"), text_color=TEXT, height=30)
             n.pack(anchor="w", padx=16, pady=(12, 0))
-            c = ctk.CTkLabel(t, text=k if k != "Kappa" else "Cohen's κ", font=F(12), text_color=MUTED, height=16)
+            c = ctk.CTkLabel(t, text=k if k != "Kappa" else "κ, Accio vs reference", font=F(12), text_color=MUTED, height=16)
             c.pack(anchor="w", padx=16)
             ci = ctk.CTkLabel(t, text="", font=F(11), text_color=MUTED, height=16)
             ci.pack(anchor="w", padx=16, pady=(0, 12))
@@ -2010,7 +2046,7 @@ class AccioApp(ctk.CTk):
 
     def make_review_sample(self):
         if not self.results:
-            return messagebox.showwarning(APP_NAME, "Run an analysis first (Analyze page).")
+            return messagebox.showwarning(APP_NAME, "Run an analysis first (Import & Process).")
         p = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
                                          initialfile=f"Accio review sample {datetime.now():%Y-%m-%d}.xlsx")
         if not p:
@@ -2077,8 +2113,10 @@ class AccioApp(ctk.CTk):
             return messagebox.showerror(APP_NAME, f"The review sample export did NOT complete.\n\n{e}")
         except ReviewExportError as e:        # refused on purpose: nothing was written, nothing to open
             return messagebox.showerror(APP_NAME, "The review sample was NOT created (no file was written).\n\n"
-                                        f"Reason: {e}\n\nRun the analysis again (Analyze page), check the "
-                                        "duplicate policy in Run options, then press “Review sample…” again.")
+                                        f"Reason: {e}\n\nCorrect what the reason describes (for a disk or "
+                                        "permission problem: free space or choose another folder; for a sample "
+                                        "problem: run the analysis again and check the duplicate policy in Run "
+                                        "options), then press “Create review sample…” again.")
         unit = ("patients (all their eligible reports grouped for one patient-level label)" if has_mrn
                 else "reports")
         extra = ""
@@ -2101,7 +2139,7 @@ class AccioApp(ctk.CTk):
 
     def load_labels(self):
         if not self.results:
-            return messagebox.showwarning(APP_NAME, "Run an analysis first (Analyze page).")
+            return messagebox.showwarning(APP_NAME, "Run an analysis first (Import & Process).")
         p = filedialog.askopenfilename(title="Expert labels", filetypes=[("Spreadsheets", "*.xlsx *.csv")])
         if p:
             LabelsDialog(self, p, self._labels_loaded)
@@ -2479,10 +2517,117 @@ class AccioApp(ctk.CTk):
                 messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
 
     # ------------------------------------------------------------ methods page
-    def _page_methods(self, page, hdr):
-        accent_button(hdr, "Copy paragraph", self._copy_methods, width=150).pack(side="right")
+    def _page_projects(self, page, hdr):
+        top = card(page)
+        top.pack(fill="x")
+        step_title(top, 1, "Current project")
+        self.proj_info = ctk.CTkLabel(top, text="", font=ctk.CTkFont(family=MONO, size=12), text_color=TEXT,
+                                      anchor="w", justify="left")
+        self.proj_info.pack(fill="x", padx=18, pady=(8, 4))
+        bf = ctk.CTkFrame(top, fg_color="transparent")
+        bf.pack(anchor="w", padx=18, pady=(6, 16))
+        accent_button(bf, "New project", self.new_project, width=130).pack(side="left")
+        ghost_button(bf, "Open project…", self.open_project, width=130).pack(side="left", padx=8)
+        ghost_button(bf, "Save project", self.save_project, width=120).pack(side="left")
+        ghost_button(bf, "Save project as…", self.save_project_as, width=140).pack(side="left", padx=8)
+        st = card(page)
+        st.pack(fill="x", pady=(18, 0))
+        step_title(st, 2, "Where Accio keeps things")
+        self.where_info = ctk.CTkLabel(st, text="", font=F(12), text_color=MUTED, anchor="w", justify="left",
+                                       wraplength=1000)
+        self.where_info.pack(fill="x", padx=18, pady=(8, 4))
+        ghost_button(st, "Key files folder…", self.choose_key_dir, width=160).pack(anchor="w", padx=18,
+                                                                                  pady=(6, 16))
+        how = card(page)
+        how.pack(fill="both", expand=True, pady=(18, 0))
+        step_title(how, 3, "How a study runs in Accio")
+        ctk.CTkLabel(how, font=F(12), text_color=INK2, anchor="w", justify="left", text=(
+            "1  Import & Process — choose a search profile, choose a spreadsheet (map its columns) or a folder of "
+            "documents, run.\n"
+            "2  Explore Cohort — search, filter and read every report and the evidence behind its classification.\n"
+            "3  Research & Validation — create a blinded review sample, collect expert labels (one workbook per "
+            "reviewer), compare, adjudicate, choose the reference standard.\n"
+            "4  Export & Reports — open the Excel results, save the validation report, copy the methods paragraph.\n"
+            "Save the project at any point; with “Remember last session” on, Accio reopens where you stopped."
+        )).pack(fill="x", padx=18, pady=(8, 16))
+
+    def _update_project_info(self):
+        if not self.__dict__.get("proj_info"):
+            return
+        n = len(self.results)
+        pats = len({str(r.meta.get("MRN")).strip().upper() for r in self.results if r.meta.get("MRN")})
+        prof = self.current_profile()
+        lines = [f"Project file   {self.__dict__.get('project_path') or 'not saved yet'}",
+                 f"Profile        {prof.name if prof else '—'}",
+                 f"Reports from   {self.in_path.get() or '—'}",
+                 f"Results        {f'{n:,} reports · {pats:,} patients' if n else 'none yet (Import & Process)'}",
+                 f"Excel results  {self.last_output or '—'}",
+                 f"Validation     {'expert labels loaded' if self.__dict__.get('rater1') else 'no labels loaded'}"]
+        self.proj_info.configure(text="\n".join(lines))
+        from .transact import default_keys_dir
+        self.where_info.configure(text=(
+            f"Key files (review code → MRN; keep private): {load_settings().get('key_dir') or default_keys_dir()}\n"
+            f"Last session (restored at start): {session_dir() / AUTOSAVE_NAME}\n"
+            f"Search profiles: {profiles_dir()}\n"
+            "Everything stays on this computer; nothing is sent anywhere."))
+        if self.__dict__.get("export_info"):
+            ok = bool(self.last_output and Path(self.last_output).exists())
+            self.export_info.configure(text=(f"{self.last_output}" if ok else
+                                             "No Excel results yet: run an analysis (Import & Process)."))
+            self.open_btn.configure(state="normal" if ok else "disabled")
+            self.folder_btn.configure(state="normal" if ok else "disabled")
+
+    def new_project(self):
+        if self.results and not messagebox.askyesno(
+                APP_NAME, "Start a new project?\n\nThe current results stay in their saved project file and Excel "
+                "file, but are cleared from the window. Save the project first if you have not."):
+            return
+        self.results, self.last_output, self.val, self.project_path = [], None, None, None
+        for k in ("rater1", "rater2_states", "adjudication", "reference_choice", "ref_labels", "run_info",
+                  "run_summary_lines"):
+            self.__dict__.pop(k, None)
+        for k in CLASSES:
+            num, sub, cap = self.stat[k]
+            num.configure(text="—")
+            sub.configure(text=cap)
+        self.stat["N"][0].configure(text="—")
+        self.status.configure(text="New project. Choose a profile and your reports, then run.")
+        self._set_summary([])
+        self.out_path.set("")
+        self.out_label.configure(text="  Choose where to save", text_color=MUTED)
+        self._fill_tree()
+        self._autosave()
+        self._update_project_info()
+        self.show_page("Import & Process")
+
+    def _page_export(self, page, hdr):
+        a = card(page)
+        a.pack(fill="x")
+        step_title(a, 1, "Analysis results (Excel)",
+                   "Results, Patients, Follow-up and Timeline, Not analysed, Exclusions, Run info, Profile used.")
+        self.export_info = ctk.CTkLabel(a, text="", font=F(12), text_color=TEXT, anchor="w", justify="left")
+        self.export_info.pack(fill="x", padx=18, pady=(8, 0))
+        bf = ctk.CTkFrame(a, fg_color="transparent")
+        bf.pack(anchor="w", padx=18, pady=(8, 16))
+        self.open_btn = ghost_button(bf, "Open Excel results", lambda: open_path(self.last_output), width=160,
+                                     state="disabled")
+        self.open_btn.pack(side="left")
+        self.folder_btn = ghost_button(bf, "Show in folder", lambda: open_path(str(Path(self.last_output).parent)),
+                                       width=130, state="disabled")
+        self.folder_btn.pack(side="left", padx=8)
+        b = card(page)
+        b.pack(fill="x", pady=(18, 0))
+        step_title(b, 2, "Validation report",
+                   "Accuracy, agreement, the reference standard used and the provenance of the labels.")
+        ghost_button(b, "Save validation report…", self.save_validation, width=190).pack(anchor="w", padx=18,
+                                                                                        pady=(8, 16))
         c = card(page)
-        c.pack(fill="both", expand=True)
+        c.pack(fill="both", expand=True, pady=(18, 0))
+        bar = ctk.CTkFrame(c, fg_color="transparent")
+        bar.pack(fill="x", padx=18, pady=(14, 0))
+        ctk.CTkLabel(bar, text="Methods paragraph (active profile)", font=F(15, "bold"),
+                     text_color=TEXT).pack(side="left")
+        accent_button(bar, "Copy paragraph", self._copy_methods, width=150).pack(side="right")
         self.methods = ThemedText(c, size=12, spacing2=5, padx=26, pady=20)
         self.methods.pack(fill="both", expand=True, padx=4, pady=4)
 
@@ -2578,7 +2723,7 @@ class AccioApp(ctk.CTk):
             self.map_label.pack(fill="x", padx=18, pady=(8, 0))
             self.map_btn.pack(fill="x", padx=18, pady=(8, 16), side="bottom")
         else:
-            self.map_label.pack_forget()
+            self.map_label.pack(fill="x", padx=18, pady=(8, 0))
             self.map_btn.pack_forget()
         if save:
             self.in_path.set("")
@@ -2602,6 +2747,16 @@ class AccioApp(ctk.CTk):
             else:
                 self.map_label.configure(text="Choose a spreadsheet, then map which column\nholds the MRN and "
                                               "the report text.", text_color=MUTED)
+        elif p:
+            pf = self.__dict__.get("patient_folders", False)
+            self.map_label.configure(
+                text=("Patients  → one subfolder per patient\nDates     → year-first date in file name" if pf else
+                      "Patients  → NOT identified (no patient folders)\n"
+                      "            reports cannot be grouped by patient"),
+                text_color=TEXT if pf else _t("bad"))
+        else:
+            self.map_label.configure(text="Choose a folder. Best layout: one subfolder\nper patient (named by MRN), "
+                                          "file names\nstarting with the date (2023-05-01 …).", text_color=MUTED)
 
     def browse_input(self):
         if not self._is_table():
@@ -2609,6 +2764,12 @@ class AccioApp(ctk.CTk):
             if not p:
                 return
             self.in_path.set(p)
+            subs = [d for d in Path(p).iterdir() if d.is_dir() and not d.name.startswith(".")]
+            self.patient_folders = bool(subs) and messagebox.askyesno(
+                APP_NAME, f"This folder has {len(subs)} subfolder(s), e.g. “{subs[0].name}”.\n\n"
+                "Is each subfolder ONE PATIENT, named by the patient's MRN?\n\n"
+                "Yes: reports are grouped by patient (folder name = MRN) for patient-level results and "
+                "timelines.\nNo: every document is analysed on its own, without a patient.") if subs else False
         else:
             p = filedialog.askopenfilename(title="Choose spreadsheet",
                                            filetypes=[("Spreadsheets", "*.xlsx *.xlsm *.csv"), ("All", "*.*")])
@@ -2689,7 +2850,7 @@ class AccioApp(ctk.CTk):
             t0 = datetime.now()
             mode = {"Remove": "remove", "Mark": "mark"}.get(opts["dups"], "keep")
             prep = prepare_reports(src, is_table, mapping if is_table else {}, sheet,
-                                   dup_mode=mode)
+                                   dup_mode=mode, patient_folders=self.__dict__.get("patient_folders", False))
             reports, removed, flow = prep.reports, prep.removed, prep.flow
             if not reports:
                 raise ValueError("No reports could be analysed in the selected input."
@@ -2734,6 +2895,7 @@ class AccioApp(ctk.CTk):
             except PermissionError:
                 raise PermissionError(f"Cannot write {out}.\nIs the file open in Excel? Close it and try again.")
             secs = (datetime.now() - t0).total_seconds()
+            self.run_summary_lines = run_summary(results, flow, prep.problems, removed)
             self._ui(self._done, results, out, secs)
         except MemoryError:
             traceback.print_exc()
@@ -2751,10 +2913,15 @@ class AccioApp(ctk.CTk):
     def _reset_run(self):
         self.run_btn.configure(state="normal", text="Run analysis")
 
-    def _done(self, results, out, secs):
+    def _set_summary(self, lines):
+        self.run_summary.configure(state="normal")
+        self.run_summary.delete("1.0", "end")
+        self.run_summary.insert("end", "\n".join(lines))
+        self.run_summary.configure(state="disabled")
+
+    def _done(self, results, out, secs, opened=None):
         self.results, self.last_output = results, out
         self._reset_run()
-        self.open_btn.configure(state="normal")
         n = len(results)
         self.stat["N"][0].configure(text=f"{n:,}")
         for k in CLASSES:
@@ -2762,17 +2929,21 @@ class AccioApp(ctk.CTk):
             num, sub, cap = self.stat[k]
             num.configure(text=f"{c:,}")
             sub.configure(text=f"{cap}  ·  {100 * c / max(n, 1):.1f} %")
-        self.status.configure(text=f"Done — {n:,} reports in {secs:.1f} s · saved to {out} · "
-                                   "double-click a row to read the report.")
+        if opened is None:
+            self.status.configure(text=f"Done — {n:,} reports in {secs:.1f} s · Excel results saved to {out}. "
+                                       "Read the summary below, then Explore Cohort.")
+        lines = self.__dict__.get("run_summary_lines") or run_summary(results)
+        self._set_summary(lines)
         self._fill_tree()
         self._autosave()
+        self._update_project_info()
 
     # ------------------------------------------------------------ keyboard
     def _bind_shortcuts(self):
-        keys = {"<Control-o>": lambda: (self.show_page("Analyze"), self.browse_input()),
+        keys = {"<Control-o>": lambda: (self.show_page("Import & Process"), self.browse_input()),
                 "<Control-r>": self.run_batch, "<F5>": self.run_batch,
-                "<Control-s>": self.save_project_as,
-                "<Control-f>": lambda: (self.show_page("Analyze"), self.search.focus_set())}
+                "<Control-s>": self.save_project,
+                "<Control-f>": lambda: (self.show_page("Explore Cohort"), self.search.focus_set())}
         for i, (name, *_r) in enumerate(self.PAGES, 1):
             keys[f"<Control-Key-{i}>"] = lambda n=name: self.show_page(n)
         for k, fn in keys.items():
@@ -2788,7 +2959,11 @@ class AccioApp(ctk.CTk):
 
     # ------------------------------------------------------------ projects
     def _project_extra(self):
-        return {"last_output": self.last_output, "input": self.in_path.get(), "mapping": self.mapping}
+        return {"last_output": self.last_output, "input": self.in_path.get(), "mapping": self.mapping,
+                "run_info": self.__dict__.get("run_info") or {},
+                "run_summary": self.__dict__.get("run_summary_lines") or [],
+                "patient_folders": self.__dict__.get("patient_folders", False),
+                "project_path": str(self.__dict__.get("project_path") or "")}
 
     def choose_key_dir(self):
         """Q3: key files (review code -> MRN) are kept in their own folder, Documents/Accio/keys by default."""
@@ -2820,14 +2995,32 @@ class AccioApp(ctk.CTk):
         except Exception:
             traceback.print_exc()
 
+    def save_project(self):
+        """Save to the project's own file; the first time, ask where (Save project as…)."""
+        p = self.__dict__.get("project_path")
+        if not p or not self.results:
+            return self.save_project_as()
+        try:
+            save_project(p, self.results, self.current_profile(), self._project_extra())
+        except OSError as e:
+            return messagebox.showerror(APP_NAME, f"The project was NOT saved.\n\n{e}")
+        self.status.configure(text=f"Project saved to {p}")
+        self._update_project_info()
+
     def save_project_as(self):
         if not self.results:
             return messagebox.showwarning(APP_NAME, "Nothing to save yet — run an analysis first.")
         p = filedialog.asksaveasfilename(defaultextension=".accio", filetypes=[("Accio project", "*.accio")],
                                          initialfile=f"Accio project {datetime.now():%Y-%m-%d}.accio")
         if p:
-            save_project(p, self.results, self.current_profile(), self._project_extra())
+            self.project_path = p
+            try:
+                save_project(p, self.results, self.current_profile(), self._project_extra())
+            except OSError as e:
+                self.project_path = None
+                return messagebox.showerror(APP_NAME, f"The project was NOT saved.\n\n{e}")
             self.status.configure(text=f"Project saved to {p}")
+            self._update_project_info()
 
     def open_project(self, path=None, quiet=False):
         p = path or filedialog.askopenfilename(filetypes=[("Accio project", "*.accio")])
@@ -2841,9 +3034,21 @@ class AccioApp(ctk.CTk):
             return
         if not data["results"]:
             return
-        self._done(data["results"], data.get("last_output"), 0)
-        self.open_btn.configure(state="normal" if data.get("last_output") and Path(data["last_output"]).exists()
-                                else "disabled")
+        # the run details travel with the project: the duplicate policy of the research analyses, the summary
+        self.run_info = data.get("run_info") or {}
+        self.run_summary_lines = data.get("run_summary") or None
+        self.patient_folders = bool(data.get("patient_folders"))
+        self.project_path = (data.get("project_path") or None) if quiet else p
+        for k in ("rater1", "rater2_states", "adjudication", "reference_choice", "ref_labels"):
+            self.__dict__.pop(k, None)
+        self.val = None
+        self._done(data["results"], data.get("last_output"), 0, opened=True)
+        saved_prof = (data.get("profile") or {}).get("name")
+        cur = self.current_profile()
+        if saved_prof and cur and saved_prof != cur.name and not quiet:
+            messagebox.showwarning(APP_NAME, f"This project was analysed with the profile “{saved_prof}”, but the "
+                                   f"active profile is “{cur.name}”.\n\nThe saved results are shown as analysed. "
+                                   "Choose the same profile before creating a review sample or learning weights.")
         self.status.configure(text=f"{'Restored last session' if quiet else 'Opened project'} — "
                                    f"{len(data['results']):,} reports (saved {data.get('saved', '')}, profile "
                                    f"“{(data.get('profile') or {}).get('name', '?')}”). Double-click a row to read it.")
@@ -2864,11 +3069,15 @@ class AccioApp(ctk.CTk):
             if self.cls_filter != "All" and r.classification != self.cls_filter:
                 continue
             concepts = ", ".join(f"{k} ({v:+g})" for k, v in r.found.items())
-            vals = (r.meta.get("MRN", r.report_id), r.meta.get("Accession", ""), r.meta.get("Report date", ""),
-                    r.classification, f"{r.score:g}", concepts)
+            vals = (r.meta.get("MRN") or "(no MRN)", r.meta.get("Accession", ""), r.meta.get("Report date", ""),
+                    r.classification, f"{r.score:g}", r.source or r.report_id, concepts)
             if q and not any(q in str(v).lower() for v in vals):
                 continue
             self.tree.insert("", "end", iid=str(i), values=vals, tags=(r.classification,))
+        if self.__dict__.get("explore_count"):
+            shown = len(self.tree.get_children())
+            self.explore_count.configure(text=f"{shown:,} of {len(self.results):,} reports shown" if self.results
+                                         else "No results yet: run an analysis (Import & Process).")
 
     def _sort(self, c):
         desc = getattr(self, "_sort_state", None) != (c, True)     # click again to reverse

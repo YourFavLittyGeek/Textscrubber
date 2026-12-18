@@ -3,7 +3,7 @@ name: Build Windows installer
 on:
   push:
     tags: ["v*"]
-    branches: ["claude/festive-euler-l0h68q", "claude/accio-audit-rebuild", "claude/accio-1.8.8-research-integrity"]
+    branches: ["claude/festive-euler-l0h68q", "claude/accio-audit-rebuild", "claude/accio-1.8.8-research-integrity", "claude/accio-1.9-functional"]
   pull_request:
     branches: ["main", "claude/accio-audit-rebuild"]
   workflow_dispatch:
@@ -27,6 +27,8 @@ jobs:
         run: python -m pyflakes accio
       - name: Tests (unit, integration, statistics, privacy, regression)
         run: python -m pytest -ra tests --junitxml=test-results.xml
+      - name: End-to-end workflow through the real window (synthetic demo project)
+        run: python demo/e2e_workflow.py e2e-out
       - name: Version consistency
         shell: pwsh
         run: |
@@ -34,7 +36,7 @@ jobs:
           if (-not (Select-String -Path installer.iss -Pattern "AppVersion `"$v`"" -Quiet)) { throw "installer.iss version differs from $v" }
           if (-not (Select-String -Path README.md -Pattern "# Accio v$v" -Quiet)) { throw "README header differs from $v" }
       - name: Build Accio.exe
-        run: pyinstaller --noconfirm --windowed --name Accio --icon assets\accio.ico --add-data "profiles;profiles" --add-data "assets;assets" --collect-all customtkinter --collect-submodules accio run_accio.py
+        run: pyinstaller --noconfirm --windowed --name Accio --icon assets\accio.ico --add-data "profiles;profiles" --add-data "assets;assets" --add-data "demo/Accio demo project;demo/Accio demo project" --collect-all customtkinter --collect-submodules accio run_accio.py
       - name: Build installer
         shell: pwsh
         run: |
@@ -78,6 +80,7 @@ jobs:
           name: test-results
           path: |
             test-results.xml
+            e2e-out/e2e_log.json
             selftest-frozen.json
             selftest-installed.json
             install.log

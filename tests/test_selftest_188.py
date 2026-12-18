@@ -21,7 +21,9 @@ def test_self_test_passes_and_writes_result(tmp_path):
                        env=env, capture_output=True, text=True, timeout=180)
     res = json.loads(out.read_text(encoding="utf-8"))
     assert p.returncode == 0 and res["ok"], res
-    assert len(res["checks"]) == 5 and all(c["ok"] for c in res["checks"].values())
+    assert len(res["checks"]) == 6 and all(c["ok"] for c in res["checks"].values())
+    # 1.9: the sixth check runs the bundled demo project end to end
+    assert any(k.startswith("demo project end to end") for k in res["checks"])
 
 
 def test_self_test_reports_a_failing_check(monkeypatch, tmp_path):

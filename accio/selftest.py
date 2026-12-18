@@ -88,6 +88,58 @@ def run_checks() -> dict:
         return f"{len(info['ids'])} review units, pair verified"
     check("transactional reviewer export", export_pair)
 
+    def demo_workflow():
+        """1.9: the bundled synthetic demo project, end to end without a window: spreadsheet + CSV + folder of
+        documents (txt, docx, rtf, pdf and deliberately broken files) -> analysis -> Excel results -> project
+        file saved and reopened. Checks the counts a user would see against the demo's expected results."""
+        import csv
+        from accio.engine import Profile, analyze_many
+        from accio.export import export
+        from accio.ingest import guess_mapping, preview_rows, split_header
+        from accio.pipeline import guard_incomplete, prepare_reports, run_summary
+        from accio.project import load_project, save_project
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        demo = next((d for d in (base / "demo" / "Accio demo project", base / "demo") if
+                     (d / "expected_results.csv").exists()), None)
+        if demo is None:
+            raise FileNotFoundError(f"demo project not bundled under {base / 'demo'}")
+        prof = Profile.load(base / "profiles" / "Intracranial aneurysm (example).json")
+        truth = {r["Accession"]: r for r in csv.DictReader(open(demo / "expected_results.csv", encoding="utf-8"))
+                 if r["Accession"]}
+        want = {"P": ("Likely",), "N": ("Unlikely",), "I": ("Possible",), "H": ("Likely", "Possible")}
+        seen, wrong, total = 0, [], 0
+        for name in ("reports_main.xlsx", "reports_extra.csv", "report_files"):
+            src = demo / name
+            if src.is_dir():
+                prep = prepare_reports(str(src), False, patient_folders=True)
+            else:
+                header, data = split_header(preview_rows(str(src)), 1)
+                m = guess_mapping(header, data)
+                prep = prepare_reports(str(src), True, m)
+            res, _ = guard_incomplete(analyze_many(prep.reports, prof), prep.problems)
+            if src.is_dir() and len(prep.problems) != 4:
+                raise AssertionError(f"expected 4 unreadable demo files, got {len(prep.problems)}")
+            for r in res:
+                acc = r.meta.get("Accession") or next((a for a in truth if a in (r.source or "")), "")
+                t = truth.get(acc)
+                if t and t["Expected finding"] in want:
+                    seen += 1
+                    if r.classification not in want[t["Expected finding"]]:
+                        wrong.append(acc)
+            total += len(res)
+            out = tmp / "demo" / (name + " results.xlsx")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            export(res, prof, str(out), run_info=prep.info, problems=prep.problems, flow=prep.flow)
+            proj = tmp / "demo" / (name + ".accio")
+            save_project(proj, res, prof, {"run_summary": run_summary(res, prep.flow, prep.problems)})
+            back = load_project(proj)
+            if len(back["results"]) != len(res) or not out.exists():
+                raise AssertionError(f"{name}: project or Excel results did not round-trip")
+        if wrong or seen < 400:
+            raise AssertionError(f"{len(wrong)} of {seen} demo reports classified unexpectedly: {wrong[:5]}")
+        return f"{total} demo reports analysed, {seen} checked against expected results, exported, reopened"
+    check("demo project end to end (import, analysis, export, project)", demo_workflow)
+
     import shutil
     shutil.rmtree(tmp, ignore_errors=True)
     from accio import __version__

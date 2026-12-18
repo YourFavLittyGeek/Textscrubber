@@ -25,7 +25,8 @@ class Prepared:
     info: dict = field(default_factory=dict)          # lines for the Run info sheet
 
 
-def prepare_reports(src, is_table, mapping=None, sheet=None, date_order=AUTO, dup_mode="mark"):
+def prepare_reports(src, is_table, mapping=None, sheet=None, date_order=AUTO, dup_mode="mark",
+                    patient_folders=False):
     mapping = mapping or {}
     skipped, problems = {}, []
     filters = mapping.get("Filters") or {}
@@ -36,7 +37,7 @@ def prepare_reports(src, is_table, mapping=None, sheet=None, date_order=AUTO, du
                                   carry=mapping.get("Keep", ()), header_row=mapping.get("Header row", 1),
                                   filters=filters, skipped=skipped))
     else:
-        reports = list(read_folder(src, problems=problems))
+        reports = list(read_folder(src, problems=problems, patient_folders=patient_folders))
     read_count = len(reports) + skipped.get("empty", 0) + skipped.get("filtered", 0) + len(problems)
 
     reports, date_info = normalize_report_dates(reports, mapping.get("Date order", date_order))
@@ -56,6 +57,13 @@ def prepare_reports(src, is_table, mapping=None, sheet=None, date_order=AUTO, du
     flow = {"rows": read_count, "empty": skipped.get("empty", 0), "filtered": skipped.get("filtered", 0),
             "unreadable": len(problems)}
     info = dict(date_info)
+    if not is_table:
+        n_mrn = sum(1 for r in reports if r[3].get("MRN"))
+        info["Patient identity (folder input)"] = (
+            f"one subfolder per patient (folder name = MRN): {n_mrn} of {len(reports)} documents have an MRN"
+            if patient_folders else "none: documents are not grouped into patients (no patient folders chosen)")
+        info["Report date (folder input)"] = (f"{sum(1 for r in reports if r[3].get('Report date'))} of "
+                                              f"{len(reports)} from a year-first date in the file name")
     if no_date:
         info["Excluded by date filter because the date could not be read"] = no_date
     info["Duplicate reports"] = (f"{dup_mode}: " + (", ".join(f"{v} × {k}" for k, v in dup_counts.items())
@@ -105,3 +113,55 @@ def guard_incomplete(results, problems, include_incomplete=False):
         info["Partially extracted documents"] = (f"{moved} not classified (nothing found on readable pages), "
                                                  f"{flagged} kept with a note and excluded from research analyses")
     return kept, info
+
+
+def run_summary(results, flow=None, problems=(), removed=()):
+    """Plain-language account of a run for the screen (1.9): what was read, what was analysed, what failed and
+    what needs a person to check. Nothing is hidden: every count that is not zero is listed. Returns lines."""
+    from collections import Counter
+    from .eligibility import is_incomplete
+    from .followup import CHECK_COL, DUP_COL
+    from .research import date_key
+    flow = flow or {}
+    n = len(results)
+    mrns = {str(r.meta.get("MRN")).strip().upper() for r in results if str(r.meta.get("MRN") or "").strip()}
+    no_mrn = sum(1 for r in results if not str(r.meta.get("MRN") or "").strip())
+    dated = sum(1 for r in results if date_key(r.meta.get("Report date", "")))
+    bad_date = sum(1 for r in results if str(r.meta.get("Report date") or "").strip()
+                   and not date_key(r.meta.get("Report date", "")))
+    no_date = n - dated - bad_date
+    cls = Counter(r.classification for r in results)
+    dup = sum(1 for r in results if r.meta.get(DUP_COL))
+    check = sum(1 for r in results if r.meta.get(CHECK_COL) and not r.meta.get(DUP_COL))
+    partial = sum(1 for r in results if is_incomplete(r))
+    out = [f"READ       {flow.get('rows', n):>6,}  rows / documents in the input"]
+    for k, label in (("empty", "empty report text (skipped)"), ("filtered", "left out by your filters")):
+        if flow.get(k):
+            out.append(f"           {flow[k]:>6,}  {label}")
+    if problems:
+        out.append(f"FAILED     {len(problems):>6,}  documents could not be read (listed in 'Not analysed'):")
+        for st, k in Counter(p["Status"] for p in problems).most_common():
+            out.append(f"           {k:>6,}    {st}")
+    if removed:
+        out.append(f"REMOVED    {len(removed):>6,}  duplicate reports (Remove duplicates is on)")
+    out.append(f"ANALYSED   {n:>6,}  reports · {len(mrns):,} patients · Likely {cls.get('Likely', 0):,} · "
+               f"Possible {cls.get('Possible', 0):,} · Unlikely {cls.get('Unlikely', 0):,}")
+    checks = []
+    if no_mrn:
+        checks.append(f"{no_mrn:,} report(s) without an MRN: not grouped with any patient")
+    if bad_date:
+        checks.append(f"{bad_date:,} report(s) with a date that could not be read: left out of timelines")
+    if no_date:
+        checks.append(f"{no_date:,} report(s) without a date: left out of timelines")
+    if dup:
+        checks.append(f"{dup:,} confirmed duplicate(s): kept in Results, counted once in patient analyses")
+    if check:
+        checks.append(f"{check:,} possible duplicate(s) to check (column 'Duplicate check'; identical text in "
+                      "different patients is often a template)")
+    if partial:
+        checks.append(f"{partial:,} partially extracted document(s): excluded from research analyses")
+    if cls.get("Possible"):
+        checks.append(f"{cls['Possible']:,} Possible report(s): uncertain wording, read them")
+    out.append("CHECK      " + ("nothing flagged" if not checks else checks[0]))
+    out += ["           " + c for c in checks[1:]]
+    return out

@@ -1268,6 +1268,10 @@ def _write_review_pair(savers, kb, dest_key, expect, overwrite):
         if err:
             if isinstance(e, ReviewExportError):
                 raise ReviewExportError(f"{e}\n\n{err}") from e
+        if isinstance(e, OSError):       # e.g. the disk failed while the journal was written: rolled back above
+            raise ReviewExportError(f"The export failed ({type(e).__name__}: {e}); it was undone, nothing was "
+                                    "published and existing files were not changed." + (f"\n\n{err}" if err else "")
+                                    ) from e
         raise
     info = tx.finish()
     res = ExportResult((savers[0][0], dest_key))
@@ -1424,7 +1428,7 @@ def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, dei
                      "telephone numbers, e-mail addresses, postcodes and long identification numbers) and checked "
                      "manually before sharing.")
     if not parts:
-        parts.append("See the Validate page for the classification methods paragraph.")
+        parts.append("See Export & Reports for the classification methods paragraph.")
     for ptxt in parts:
         c = WriteOnlyCell(ss, value=ptxt)
         c.alignment = Alignment(wrap_text=True, vertical="top")

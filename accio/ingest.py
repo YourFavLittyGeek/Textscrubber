@@ -151,10 +151,30 @@ def read_text_file(path: Path) -> str:
     return text
 
 
-def read_folder(folder: str | Path, recursive: bool = True, problems: list | None = None):
+FILE_DATE_RE = re.compile(r"(?<!\d)(\d{4})-?(\d{2})-?(\d{2})(?!\d)")
+
+
+def date_from_name(name: str) -> str:
+    """ISO date written at the start of a file name (2023-05-01 or 20230501), else "". Only year-first dates are
+    read: a day-first or month-first name (03-04-2023) is ambiguous and is left undated rather than guessed."""
+    m = FILE_DATE_RE.match(name.strip())
+    if not m:
+        return ""
+    try:
+        from datetime import date
+        return date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+    except ValueError:
+        return ""
+
+
+def read_folder(folder: str | Path, recursive: bool = True, problems: list | None = None,
+                patient_folders: bool = False):
     """Yield (id, source, text, meta) for every readable document in a folder. Files that cannot be analysed
     (scanned, empty, password-protected, failed, unsupported) are not yielded; they are appended to `problems`
-    as dicts (File, Status, Detail) so they are listed and counted instead of becoming Unlikely reports."""
+    as dicts (File, Status, Detail) so they are listed and counted instead of becoming Unlikely reports.
+    patient_folders: the user confirmed one subfolder per patient, so the first folder under `folder` is the
+    MRN (a file directly in `folder` has no MRN). A year-first date at the start of the file name is the report
+    date. Without these a folder import has no patient or date, so no patient grouping or timeline is possible."""
     import hashlib
     folder = Path(folder)
     files = folder.rglob("*") if recursive else folder.glob("*")
@@ -176,6 +196,12 @@ def read_folder(folder: str | Path, recursive: bool = True, problems: list | Non
             for block in iter(lambda: fh.read(1 << 20), b""):
                 h.update(block)
         meta = {"File SHA-256": h.hexdigest(), "Extraction status": status + (f" ({detail})" if detail else "")}
+        parts = f.relative_to(folder).parts
+        if patient_folders and len(parts) > 1:
+            meta["MRN"] = parts[0].strip()
+        d = date_from_name(f.stem)
+        if d:
+            meta["Report date"] = d
         yield f.stem, rel, text, meta
 
 
