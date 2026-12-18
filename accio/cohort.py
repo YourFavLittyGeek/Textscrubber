@@ -50,6 +50,18 @@ def warnings_of(r) -> list:
     return w
 
 
+def _points(values_text):
+    """'3 (2021-05-23) → 4 (2022-01-02)' (the Follow-up sheet's column) -> [[date, value], ...] for a chart."""
+    out = []
+    for part in str(values_text or "").split(" → "):
+        v, _, rest = part.partition(" (")
+        try:
+            out.append([rest.rstrip(")"), float(v)])
+        except ValueError:
+            continue
+    return out
+
+
 class Cohort:
     """Index of one analysed cohort (results are read, never changed)."""
 
@@ -161,7 +173,8 @@ class Cohort:
                 "note": note, "trend": d["Trend"], "tolerance": d["Stable if within"],
                 "first": [d["First date"], d["First value"]], "last": [d["Last date"], d["Last value"]],
                 "change": d["Change"], "change_pct": d["Change %"], "months": d["Months between"],
-                "values": d["Values in date order"], "reports_measured": d["Reports measured"],
+                "values": d["Values in date order"], "points": _points(d["Values in date order"]),
+                "reports_measured": d["Reports measured"],
                 "new_after_first": d.get("New after first report", ""),
             })
         undated = [report_key(r) for r in rs if not date_key(r.meta.get("Report date", ""))]
