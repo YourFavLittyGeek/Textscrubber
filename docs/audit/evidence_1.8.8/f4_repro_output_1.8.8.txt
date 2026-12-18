@@ -1,4 +1,4 @@
-Accio 1.8.7 tree: Textscrubber
+Accio 1.8.8 tree: Textscrubber
 Weighted Sensitivity: 46.6%  (39.6%–63.6%)
 Weighted Specificity: 100.0%  (95 % CI not estimable: degenerate bootstrap - every resample gave 100.0% (every labelled unit in the denominator has the same result); a zero-width interval does not express the uncertainty)
 Kappa, perfect agreement, n=20: 1.000 (95 % CI not estimable: degenerate bootstrap - every resample gave 1.000 (for example complete agreement, or one reviewer always giving the same answer); a zero-width interval does not express the uncertainty)

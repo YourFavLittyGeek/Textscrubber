@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.8 — research integrity corrective release (not released; 2026-12-18)
+Report: docs/audit/RESEARCH_INTEGRITY_1.8.8.md (evidence: docs/audit/evidence_1.8.8). Fixes F1–F14 of the independent 1.8.7 audit.
+* **F1.** Row check code per review row and reviewer copy; Review ID and code must match on every row (`_check_row_integrity`). Pre-1.8.8 coded packages are refused (re-export).
+* **F5.** `accio/transact.py`: protected transaction folder, journal without patient identifiers, states prepared → done, rollback, start-up recovery (`list_incomplete`, `recover`), previous files kept, clean-up failures reported. Key files in a separate keys folder with location warnings.
+* **F2.** `export_review(reviewers=[...])`: one workbook per reviewer, copy ID, own row checks, "Reviewer copies" in the key and the mapping digest. `duplicate_submission` refuses the same file, copy or reviewer.
+* **F3.** `accio/reference.py`: Q4 rules, reference table with the source of each final label, `reference_states` (explicit choice, never a silent substitute), adjudication manifest and all-or-nothing `import_adjudication`. Validation report names the reference.
+* **F6.** `collect_label_states(strict=True)` for coded workbooks (1/0/I only); `label_vocabulary` confirmation for legacy files.
+* **F7/F8/F10.** Reviewer redaction on by default; `review_privacy_items` / `check_privacy_review`: every flagged passage redacted, edited or kept with a reason before export; audit record in the key file. Rule fixes (record numbers, M.R.N., PO box, e-mail order, phone patterns).
+* **F4.** `kappa_interval_status`, `weighted_interval_status`: "Not estimable: reason" for degenerate or uninformative intervals. Estimates and the 1.8.3 method unchanged.
+* **F9.** Learned-profile provenance (salted patient hashes, label source, design, configuration); validation on training patients refused; old learned profiles reported as unverified.
+* **F11–F14.** Locked-file message names the file; `--self-test`, frozen and installed self-test plus silent install/uninstall in CI, PyInstaller pinned; adjudication written transactionally with notes scanned; random recorded seed per draw.
+
 ## 1.8.7 — research integrity and reviewer workflow (release candidate, not released; 2026-12-17)
 Report: docs/audit/RESEARCH_INTEGRITY_1.8.7.md. Reviewer and privacy guide: docs/REVIEWER_GUIDE.md.
 * **M6.** `export_review` writes both files to a temporary folder beside the destination, then re-reads them and checks them as a pair: Design ID, cohort fingerprint, recomputed mapping digest and unit count.

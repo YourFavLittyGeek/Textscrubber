@@ -2,6 +2,7 @@
 Synthetic data; asymmetric labels P, N, I, P, N.  The workbook identity is read from the saved sheet exactly as the
 GUI does (Design ID, digest, and on 1.8.8 the row-integrity version and (Review ID, row check) of every row)."""
 import os, shutil, sys, tempfile, warnings
+for _v in ("ACCIO_DATA_DIR", "ACCIO_KEYS_DIR"): os.environ.setdefault(_v, tempfile.mkdtemp())  # isolate from real folders
 TREE = os.path.abspath(sys.argv[1]); sys.path[:0] = [TREE, os.path.join(TREE, "tests")]
 warnings.simplefilter("ignore")
 from openpyxl import load_workbook
@@ -29,6 +30,8 @@ def info_of(p):
     out = {"Design ID": about.get("Design ID"), "Mapping digest": about.get("Mapping digest"), "ids": [a for a, _ in rows]}
     if hasattr(rs, "ROW_INTEGRITY"):
         out.update({"rows": rows, rs.ROW_INTEGRITY: str(about.get(rs.ROW_INTEGRITY) or "")})
+    if hasattr(rs, "COPY_ID"):              # 1.8.8 F2: reviewer copy identity from the About sheet
+        out.update({rs.COPY_ID: str(about.get(rs.COPY_ID) or ""), rs.REVIEWER: str(about.get(rs.REVIEWER) or "")})
     return out
 
 def run(name, op):

@@ -1,4 +1,4 @@
-# Accio v1.8.7
+# Accio v1.8.8
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -11,7 +11,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 ### Recommended: one-file installer (nothing else to install)
-Run **`Accio-Setup-1.8.7.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-audit-rebuild` → *Accio-Windows* artifact). Artifacts expire after 90 days.
+Run **`Accio-Setup-1.8.8.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-1.8.8-research-integrity` → *Accio-Windows* artifact). Artifacts expire after 90 days.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
@@ -28,6 +28,17 @@ Run **`Accio-Setup-1.8.7.exe`**. There is no published release yet: the installe
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.8.8 (research integrity corrective release)
+* **Labels stay on their patient.** Every review row carries a row check code. A workbook where only the Review ID column was sorted, or IDs were moved, is refused; sorting whole rows is fine. Review packages made before 1.8.8 must be exported again.
+* **One workbook per reviewer.** Each named reviewer gets their own copy. The same file, the same copy or the same reviewer can never be counted as two reviews.
+* **Reference standard you choose.** Agreed labels are final (agreed "I" stays indeterminate); disagreements need adjudication or stay unresolved, never negative. Completed adjudication workbooks are imported with the same checks. With two reviewers, the validation report cannot be saved until you choose the reference (reviewer 1, reviewer 2, agreed, adjudicated), and the report names it.
+* **Safe, recoverable export.** Temporary and recovery files live in Accio's protected folder, never beside the reviewer's files. An export interrupted by a crash or power cut is offered for recovery at the next start; nothing is deleted without your choice. Key files go to `Documents\Accio\keys` (changeable), with warnings for cloud-synced or shared folders.
+* **Privacy review of every flagged passage.** Redaction is on by default for reviewer workbooks. Before the workbook is written you redact, edit, or keep (with a reason) every passage the automated check flags; the decisions are recorded in the key file. Better detection of record numbers, e-mail addresses, phone numbers and PO boxes; technical values such as "Matrix 512 512" are kept. Still not certified de-identification.
+* **Strict answers.** Accio review workbooks accept only 1, 0 or I. Other label files may use words only after you confirm how each word is read.
+* **Honest intervals.** A confidence interval that cannot express uncertainty (for example zero width) is shown as "not estimable" with the reason.
+* **Learned profiles.** A learned profile records which patients it was trained on (as salted hashes) and is never validated on them.
+* **Installation check.** `Accio.exe --self-test` checks an installed copy; Windows CI runs it after a silent install.
 
 ## What's new in v1.8.7
 * **Safe export.** The reviewer workbook and its key file are written together and checked as a pair before either is put in place. Nothing is overwritten without confirmation, and a failure leaves no half-written pair.
@@ -216,7 +227,7 @@ python -m accio reports.xlsx --text-col Report --id-col MRN --date-col Date -p "
 ## Privacy
 Everything runs locally on your PC. No report text is sent anywhere.
 
-Reviewer workbooks are **pseudonymised** (review codes; the key file is kept separately). They are **not de-identified**: dates are kept, and the optional rule-based redaction cannot find every identifier. Accio makes no HIPAA Safe Harbor or Expert Determination claim. For what is removed, what can remain, and how to handle the key file, see [docs/REVIEWER_GUIDE.md](docs/REVIEWER_GUIDE.md).
+Reviewer workbooks are **pseudonymised** (review codes; the key file is kept separately in `Documents\Accio\keys`). Rule-based redaction is on by default, and you decide on every passage the automated check still flags before the workbook is written. They are still **not de-identified**: dates are kept, and redaction cannot find every identifier. Accio makes no HIPAA Safe Harbor or Expert Determination claim. For what is removed, what can remain, and how to handle the key file, see [docs/REVIEWER_GUIDE.md](docs/REVIEWER_GUIDE.md).
 
 ## Validating a profile (recommended before research use)
 Have an expert label a random sample of about 200 reports. Compare Accio's classification with those labels to get sensitivity and specificity. Then adjust the weights and thresholds in the profile.
