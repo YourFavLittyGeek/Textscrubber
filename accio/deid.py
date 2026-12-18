@@ -18,12 +18,20 @@ RULES = [
     ("[DOB]", re.compile(r"(?i:\b(?:d\.?o\.?b\.?|date of birth|born(?: on)?)\s*[:\-]?\s*)(?P<x>"
                          r"\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}|\d{1,2}(?:st|nd|rd|th)?\s+"
                          r"[A-Za-z]{3,9}\.?,?\s+\d{2,4}|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})")),
-    ("[ID]", re.compile(r"(?i:\b(?:mrn|medical record (?:number|no\.?)|hospital (?:number|no\.?)|nhs (?:number|no\.?)|"
-                        r"patient id|accession(?: (?:number|no\.?))?|acc|study id|id)\b\.?\s*(?:#|no\.?|:)?\s*)"
+    # 1.8.8 F8: labelled record numbers. Strong labels (MRN, M.R.N., medical record / hospital / NHS number,
+    # patient ID, accession, study ID) take any value with a digit, also 2 digits, dotted, hyphenated or spaced
+    # ("MRN 123.456.789", "MRN 4 5 2 1", "MRN4521"); the weak labels 'ID' / 'Acc' need 3+ characters, so that
+    # "(ID) 3 mm" (inner diameter) is never touched.
+    ("[ID]", re.compile(r"(?i:(?<![a-z])(?:m\.?r\.?n\.?|medical record (?:number|no\.?)|hospital (?:number|no\.?)|"
+                        r"nhs (?:number|no\.?)|patient id|accession(?: (?:number|no\.?))?|study id)(?![a-z])\.?\s*"
+                        r"(?:#|no\.?|:)?\s*)"
+                        r"(?P<x>(?=[A-Za-z]{0,4}[.\-/]?\d)[A-Za-z0-9](?:[A-Za-z0-9]|[.\-/](?=[A-Za-z0-9])|[ \t](?=\d))*)")),
+    ("[ID]", re.compile(r"(?i:\b(?:acc|id)\b\.?\s*(?:#|no\.?|:)?\s*)"
                         r"(?P<x>(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9][A-Za-z0-9\-]{2,})")),
     ("[ADDRESS]", re.compile(r"\b\d{1,5}\s+(?:[A-Z][a-z]+\s+){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Boulevard|"
                              r"Blvd|Court|Ct|Way|Place|Pl|Terrace|Close|Crescent|Drive|Highway|Hwy)\b\.?"
                              r"(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})?")),
+    ("[ADDRESS]", re.compile(r"(?i:\bp\.?\s?o\.?\s+box\s+)(?P<x>\d+[A-Za-z]?)")),
     ("[ZIP]", re.compile(r"\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b|(?i:\bzip(?: code)?\s*:?\s*)\d{5}(?:-\d{4})?\b")),
     ("[NAME]", re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Miss|Prof|Sr|Nurse)\.?\s+(?P<x>" + _NAME + ")")),
     ("[NAME]", re.compile(r"(?i:\b(?:patient name|patient|name|reported by|dictated by|verified by|signed by|"
@@ -31,10 +39,20 @@ RULES = [
     ("[DATE]", re.compile(r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b|\b\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}\b")),
     ("[DATE]", re.compile(r"\b\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\.?,?\s+\d{2,4}\b|\b" + _MONTH
                           + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b", re.I)),
-    ("[PHONE]", re.compile(r"(?<!\w)(?:\+\d{1,3}[\s\-]?)?(?:\(\d{2,5}\)[\s\-]?)?\d{3,5}[\s\-]\d{3,6}(?:[\s\-]\d{3,4})?(?!\w)")),
+    # 1.8.8 F10: a phone number needs a label (tel, phone, mobile, fax, pager, bleep, ext), an international
+    # '+', a bracketed area code, a leading trunk 0 with 9+ digits, or the 3-3-4 grouping; plain number pairs such
+    # as "Matrix 512 512" or "Slices 1500 2000" are kept.
+    ("[PHONE]", re.compile(r"(?i:\b(?:tel(?:ephone)?|phone|ph|mobile|mob|cell|fax|pager|bleep|ext(?:ension)?)\.?\s*"
+                           r"(?:no\.?|number|#)?\s*[:\-]?\s*)(?P<x>\+?[\d(][\d \t().\-]{2,}\d)")),
+    ("[PHONE]", re.compile(r"(?<![\w+])\+\d{1,3}(?:[ \t.\-]?\(?\d{1,5}\)?){2,5}(?!\w)")),
+    ("[PHONE]", re.compile(r"(?<!\w)\(\d{2,5}\)[ \t\-]?\d{3,4}[ \t.\-]?\d{3,4}(?!\w)")),
+    ("[PHONE]", re.compile(r"(?<![\w.])0\d{2,4}[ \t.\-]\d{3,4}[ \t.\-]?\d{3,4}(?![\w])")),
+    ("[PHONE]", re.compile(r"(?<![\w.])\d{3}[ \t.\-]\d{3}[ \t.\-]\d{4}(?![\w])")),
     ("[POSTCODE]", re.compile(r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b")),
     ("[ID]", re.compile(r"(?<![\w.])\d{7,}(?!\w|\.\d)")),
+    ("[ID]", re.compile(r"(?<![\w.])\d{3}[.\-]\d{3}[.\-]\d{3}(?![\w])")),        # 123.456.789 / 123-456-789
 ]
+RULESET_VERSION = "1.8.8-1"
 
 
 DATE_LABELS = ("[DATE]",)
@@ -68,7 +86,7 @@ def deidentify(text: str, *, keep_dates=False, known=(), known_names=()):
     for label, vals in (("[NAME]", known_names), ("[ID]", known)):
         rx = _known_rx(vals)
         if rx is not None:
-            rules.insert(0, (label, rx))
+            rules.insert(2, (label, rx))   # after e-mail and URL (1.8.8 F8): a whole address goes, not a part
     for label, rx in rules:
         if keep_dates and label in DATE_LABELS:
             continue
@@ -209,15 +227,17 @@ _FLAGS = [
     ("date", re.compile(r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b|\b\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}\b|\b\d{1,2}\s+"
                         r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{4}\b", re.I)),
     ("age 90 or over", re.compile(r"\b(?:9\d|1[0-2]\d)[\s\-]*(?:years?|yrs?|y/?o|year-old)\b", re.I)),
-    ("e-mail or web address", re.compile(r"@|\bhttps?://|\bwww\.", re.I)),
+    ("e-mail or web address", re.compile(r"[\w.+\-]*@[\w.\-]*|\bhttps?://\S*|\bwww\.\S*", re.I)),
+    ("spaced or dotted digit sequence", re.compile(r"(?<![\w.])\d{2,4}(?:[ .]\d{2,4}){2,}(?![\w])")),
     ("street-like address", re.compile(r"\b\d{1,5}\s+[A-Z][a-z]+\s+(?:[A-Z][a-z]+\s+)?(?:Street|St|Road|Rd|Avenue|"
                                        r"Ave|Lane|Ln|Drive|Way|Close|Court)\b")),
 ]
 
 
-def privacy_scan(text):
-    """Possible identifiers still present in text: [(category, snippet)]. A FLAG for human review, not a
-    verdict: it misses identifiers it has no pattern for and flags harmless words."""
+def privacy_spans(text):
+    """Possible identifiers still present in text: [(category, start, end)], sorted, overlaps merged into the
+    first. A FLAG for human review, not a verdict: it misses identifiers it has no pattern for and flags
+    harmless words."""
     out = []
     t = text or ""
     for m in _CAPS.finditer(t):
@@ -226,11 +246,23 @@ def privacy_scan(text):
             continue
         if any(w.lower() in _MEDICAL_CAPS for w in words[:1]) and len(words) == 2 and words[1].lower() in _MEDICAL_CAPS:
             continue
-        out.append(("possible name", _snip(t, m.start(), m.end())))
+        out.append(("possible name", m.start(), m.end()))
     for cat, rx in _FLAGS[1:]:
         for m in rx.finditer(t):
-            out.append((cat, _snip(t, m.start(), m.end())))
-    return out
+            out.append((cat, m.start(), m.end()))
+    out.sort(key=lambda x: (x[1], -x[2]))
+    merged = []
+    for c, a, b in out:
+        if merged and a < merged[-1][2]:
+            continue
+        merged.append((c, a, b))
+    return merged
+
+
+def privacy_scan(text):
+    """[(category, snippet)] for every flagged passage (see privacy_spans)."""
+    t = text or ""
+    return [(c, _snip(t, a, b)) for c, a, b in privacy_spans(t)]
 
 
 def _snip(t, a, b, pad=30):

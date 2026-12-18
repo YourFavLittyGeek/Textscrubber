@@ -219,6 +219,9 @@ def _app(monkeypatch, res, msgs):
     store = {}
     monkeypatch.setattr(g, "load_settings", lambda: dict(store))
     monkeypatch.setattr(g, "save_settings", lambda **kw: store.update(kw))
+    # 1.8.8 F7: the passage-level privacy review is answered by redacting every flagged passage
+    monkeypatch.setattr(g.AccioApp, "privacy_review", lambda self, items: {
+        "decisions": {i["key"]: {"action": "redact"} for i in items}, "acknowledged_by": "tester"}, raising=False)
     return app
 
 

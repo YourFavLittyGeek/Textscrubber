@@ -1,0 +1,82 @@
+category                               | redacted | flagged in shown text | result
+full name (in record)                  | True     | -                      | REDACTED   '[NAME] attended for MRI.'
+full name (not in record)              | False    | possible name          | FLAGGED ONLY   'Harriet Oyelaran attended for MRI.'
+full name, titled                      | True     | -                      | REDACTED   'Seen by Mr [NAME] today.'
+full name, labelled                    | True     | -                      | REDACTED   'Patient: [NAME]'
+first name only (in record)            | True     | -                      | REDACTED   '[NAME] reports headache.'
+first name only (not in record)        | False    | -                      | MISSED   'Bertha reports headache.'
+name embedded in prose                 | True     | -                      | REDACTED   'History given by the [NAME] family.'
+name embedded in prose (not in record) | False    | -                      | MISSED   'History given by the Abernathy family.'
+provider, labelled                     | True     | -                      | REDACTED   'Dictated by: [NAME]. [NAME]'
+provider, unlabelled                   | False    | possible name          | FLAGGED ONLY   'Discussed with Helena Voss by phone.'
+family member                          | False    | -                      | MISSED   'His wife Margarethe called.'
+family member, full                    | False    | possible name          | FLAGGED ONLY   'Son Tobias Krell present.'
+short MRN                              | True     | -                      | REDACTED   'MRN: [ID]'
+short MRN, no colon                    | True     | -                      | REDACTED   'MRN [ID] seen'
+short MRN, 2 digits                    | True     | -                      | REDACTED   'MRN [ID]'
+long MRN                               | True     | -                      | REDACTED   'Medical record number [ID]'
+long MRN unlabelled                    | True     | -                      | REDACTED   'Ref [ID] attached'
+record MRN in text                     | True     | -                      | REDACTED   'Case [ID] reviewed'
+MRN with dots                          | True     | -                      | REDACTED   'MRN [ID]'
+MRN with dashes                        | True     | -                      | REDACTED   'MRN [ID]'
+MRN spaced                             | True     | -                      | REDACTED   'MRN [ID]'
+M.R.N. dotted label                    | True     | -                      | REDACTED   'M.R.N. [ID]'
+hospital number                        | True     | -                      | REDACTED   'Hospital no. [ID]'
+accession                              | True     | -                      | REDACTED   'Acc# [ID].'
+accession long                         | True     | -                      | REDACTED   'Accession: [ID]'
+record accession in text               | True     | -                      | REDACTED   'see [ID]'
+DOB numeric                            | True     | -                      | REDACTED   'DOB [DOB]'
+DOB words                              | True     | -                      | REDACTED   'Date of birth: [DOB]'
+DOB iso                                | True     | -                      | REDACTED   'born [DOB]'
+DOB dotted label                       | True     | -                      | REDACTED   'D.O.B: [DOB]'
+address                                | True     | -                      | REDACTED   'Lives at [ADDRESS]'
+address UK flat                        | False    | possible name          | FLAGGED ONLY   'Flat 4, 221B Baker Street, London'
+address PO box                         | True     | -                      | REDACTED   'PO Box [ADDRESS], Leeds'
+address with direction                 | True     | -                      | REDACTED   '[ADDRESS] NW'
+ZIP with state                         | True     | -                      | REDACTED   'Springfield, [ZIP]'
+ZIP labelled                           | True     | -                      | REDACTED   '[ZIP]'
+UK postcode                            | True     | -                      | REDACTED   'postcode [POSTCODE]'
+phone intl                             | True     | -                      | REDACTED   'Tel [PHONE]'
+phone US                               | True     | -                      | REDACTED   'Call [PHONE]'
+phone mobile                           | True     | -                      | REDACTED   'mobile [PHONE]'
+email                                  | True     | -                      | REDACTED   '[EMAIL]'
+hospital name                          | False    | possible name          | FLAGGED ONLY   "Transferred from St Bartholomew's Hospital."
+facility name                          | False    | possible name          | FLAGGED ONLY   'Prior scan at Mercy Ridge Imaging Center.'
+rare geography                         | False    | -                      | MISSED   'Lives on Foula island.'
+split line MRN                         | True     | -                      | REDACTED   'MRN:\n[ID]'
+split long number                      | False    | number of 5+ digits    | FLAGGED ONLY   'Case 70011\n223'
+split surname                          | False    | -                      | MISSED   'Zarkow-\nski seen'
+adjacent to measurement                | True     | -                      | REDACTED   'MRN[ID] aneurysm 7mm'
+in parentheses after measure           | True     | -                      | REDACTED   '7 mm aneurysm (MRN [ID])'
+age over 89                            | False    | age 90 or over         | FLAGGED ONLY   '92 year old woman'
+
+TOTAL n=50: redacted 37 (74%); not redacted but flagged 8; missed (neither) 5 (10%); detection (redacted or flagged) 90%
+
+Clinical text, review mode (dates kept) and main export mode (rules, dates removed):
+ IN  : Aneurysm 7 mm at the left MCA bifurcation, previously 5 mm on 2023-01-01.
+ REV : (unchanged)
+ MAIN: Aneurysm 7 mm at the left MCA bifurcation, previously 5 mm on [DATE].
+ scan flags on clean clinical text: [('date', '…furcation, previously 5 mm on 2023-01-0')]
+ IN  : Right ICA terminus aneurysm 5.2 x 4.1 x 3.0 mm, coiled in 2019, stable.
+ REV : (unchanged)
+ MAIN: (unchanged)
+ IN  : Acomm aneurysm 3 mm. No evidence of haemorrhage. Left > right.
+ REV : (unchanged)
+ MAIN: (unchanged)
+ IN  : CTA head: M1 segment occlusion. MRI brain SWI: superficial siderosis, Boston criteria 2.0.
+ REV : (unchanged)
+ MAIN: (unchanged)
+ IN  : Matrix 512 512, TR 2000 TE 30. No aneurysm. Follow-up in 6 months.
+ REV : (unchanged)
+ MAIN: (unchanged)
+ IN  : Fazekas grade 2. Unchanged since 01/02/2023 and 15 March 2022.
+ REV : (unchanged)
+ MAIN: Fazekas grade 2. Unchanged since [DATE] and [DATE].
+ scan flags on clean clinical text: [('date', '…ekas grade 2. Unchanged since 01/02/202'), ('date', '…nchanged since 01/02/2023 and 15 March ')]
+ IN  : Inner diameter (ID) 3 mm. Slices 1500 2000 reviewed.
+ REV : (unchanged)
+ MAIN: (unchanged)
+ IN  : Grade 3 SAH (WFNS 2). Treatment: clipped 2021, residual neck 1.5 mm.
+ REV : (unchanged)
+ MAIN: (unchanged)
+clinical sentences altered in review mode: 0 of 8

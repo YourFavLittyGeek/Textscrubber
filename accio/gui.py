@@ -19,7 +19,8 @@ import customtkinter as ctk
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import (ReviewExportError, ReviewExportIncomplete, export, export_adjudication, export_review,
-                     export_validation, key_path_for, review_privacy_preview, reviewer_names, reviewer_paths)
+                     export_validation, key_path_for, review_privacy_items, review_privacy_preview, reviewer_names,
+                     reviewer_paths)
 from .pipeline import guard_incomplete, prepare_reports
 from .transact import key_location_warnings, list_incomplete, recover
 from .research import (DESIGNS, collect_label_states, inter_rater, label_column_problem, learn_weights, parse_label,
@@ -800,7 +801,7 @@ class ColumnMapper(ctk.CTkToplevel):
 
 POLICY_LABELS = {"Exclude confirmed": "exclude_confirmed",
                  "Exclude confirmed + suspected": "exclude_confirmed_and_suspected", "Include all": "include_all"}
-RUN_DEFAULTS = {"dups": "Mark", "policy": "exclude_confirmed", "followup": True, "stable_pct": 10.0, "deid": False, "pseudo": False, "also": []}
+RUN_DEFAULTS = {"dups": "Mark", "policy": "exclude_confirmed", "followup": True, "stable_pct": 10.0, "deid": False, "review_deid": True, "pseudo": False, "also": []}
 
 
 def run_options() -> dict:
@@ -885,6 +886,14 @@ class RunOptionsDialog(ctk.CTkToplevel):
                              "numbers in the text are replaced by [NAME], [DATE] … The MRN column is kept. Rules "
                              "cannot catch everything: check before sharing.", font=F(11), text_color=MUTED,
                      wraplength=680, justify="left").pack(anchor="w", padx=18, pady=(0, 4))
+        self.review_deid = tk.BooleanVar(value=o.get("review_deid", True))
+        ctk.CTkCheckBox(c, text="Redact report text in reviewer workbooks (recommended)", variable=self.review_deid,
+                        font=F(13, "bold"), text_color=TEXT, fg_color=ACCENT, checkbox_width=16,
+                        checkbox_height=16).pack(anchor="w", padx=18, pady=(6, 0))
+        ctk.CTkLabel(c, text="On by default. Report dates stay (the reviewer needs the chronology). Every passage "
+                             "the automated check still flags is shown to you before the workbook is written.",
+                     font=F(11), text_color=MUTED, wraplength=680, justify="left").pack(anchor="w", padx=18,
+                                                                                         pady=(0, 4))
         self.pseudo = tk.BooleanVar(value=o.get("pseudo", False))
         ctk.CTkCheckBox(c, text="Replace MRN and accession by codes (pseudonymise)", variable=self.pseudo,
                         font=F(13, "bold"), text_color=TEXT, fg_color=ACCENT, checkbox_width=16,
@@ -927,7 +936,8 @@ class RunOptionsDialog(ctk.CTkToplevel):
             self.err.configure(text="Stable margin must be a number from 0 to 100.")
             return
         o = {"dups": self.dups.get(), "policy": POLICY_LABELS[self.policy.get()], "followup": bool(self.fu.get()), "stable_pct": pct,
-             "deid": bool(self.deid.get()), "pseudo": bool(self.pseudo.get()), "also": [n for n, v in self.also.items() if v.get()]}
+             "deid": bool(self.deid.get()), "review_deid": bool(self.review_deid.get()),
+             "pseudo": bool(self.pseudo.get()), "also": [n for n, v in self.also.items() if v.get()]}
         save_settings(run_options=o)
         self.on_done(o)
         self.destroy()
@@ -1465,6 +1475,84 @@ class ProfileEditor(ctk.CTkToplevel):
 # --------------------------------------------------------------------------- #
 # Main window
 # --------------------------------------------------------------------------- #
+class PrivacyReviewDialog(ctk.CTkToplevel):
+    """1.8.8 F7 (Q6): every passage the automated check flags in the text a reviewer would see is shown here
+    BEFORE the reviewer workbook is written. Each must be redacted, edited, or kept with a reason. Cancel writes
+    nothing. The decisions are recorded in the key file ('Privacy review')."""
+    ACTIONS = ("Redact", "Edit", "Keep")
+
+    def __init__(self, master, items):
+        super().__init__(master)
+        self.title("Privacy review — every flagged passage")
+        self.geometry("980x640")
+        self.items, self.result, self.rows = items, None, []
+        ctk.CTkLabel(self, text=f"{len(items)} passage(s) flagged in the text the reviewer would see. Decide for "
+                     "each: Redact (replaced by [REDACTED]), Edit (type the replacement) or Keep (give the reason). "
+                     "Automated checks miss things: read the reports too. This is not certified de-identification.",
+                     font=F(12), wraplength=930, justify="left").pack(anchor="w", padx=18, pady=(14, 6))
+        box = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=12)
+        for it in items:
+            fr = ctk.CTkFrame(box, fg_color=CARD2)
+            fr.pack(fill="x", pady=3)
+            ctk.CTkLabel(fr, text=f"{it['category']}:  “{it['passage']}”", font=F(12, "bold"), anchor="w").pack(
+                anchor="w", padx=10, pady=(6, 0))
+            ctk.CTkLabel(fr, text=it["context"], font=F(11), text_color=MUTED, wraplength=900, justify="left",
+                         anchor="w").pack(anchor="w", padx=10)
+            line = ctk.CTkFrame(fr, fg_color="transparent")
+            line.pack(fill="x", padx=10, pady=(2, 8))
+            var = tk.StringVar(value="")
+            ctk.CTkSegmentedButton(line, values=list(self.ACTIONS), variable=var, font=F(11)).pack(side="left")
+            ent = ctk.CTkEntry(line, placeholder_text="replacement text (Edit) or reason (Keep)", width=520)
+            ent.pack(side="left", padx=10)
+            self.rows.append((it, var, ent))
+        bot = ctk.CTkFrame(self, fg_color="transparent")
+        bot.pack(fill="x", padx=18, pady=12)
+        ctk.CTkLabel(bot, text="Reviewed by:", font=F(12)).pack(side="left")
+        self.who = ctk.CTkEntry(bot, width=160)
+        self.who.pack(side="left", padx=6)
+        ghost_button(bot, "Redact all undecided", self.redact_rest, width=170).pack(side="left", padx=8)
+        accent_button(bot, "Create workbook", self._ok, width=160).pack(side="right")
+        ghost_button(bot, "Cancel", self.destroy, width=90).pack(side="right", padx=8)
+        self.err = ctk.CTkLabel(self, text="", text_color=("#B91C1C", "#F87171"), font=F(12))
+        self.err.pack(anchor="w", padx=18, pady=(0, 8))
+        self.transient(master)
+        self.grab_set()
+
+    def redact_rest(self):
+        for _it, var, _e in self.rows:
+            if not var.get():
+                var.set("Redact")
+
+    def decisions(self):
+        """{"decisions": {...}, "acknowledged_by": ...} or raises ValueError naming what is missing."""
+        out, missing = {}, []
+        for it, var, ent in self.rows:
+            a, txt = var.get(), ent.get().strip()
+            if a == "Redact":
+                out[it["key"]] = {"action": "redact"}
+            elif a == "Edit" and txt:
+                out[it["key"]] = {"action": "edit", "text": txt}
+            elif a == "Keep" and txt:
+                out[it["key"]] = {"action": "keep", "reason": txt}
+            else:
+                missing.append(it["passage"])
+        if missing:
+            raise ValueError(f"{len(missing)} passage(s) still need a decision (Edit needs the replacement, Keep "
+                             f"needs a reason), e.g. “{missing[0]}”.")
+        if not self.who.get().strip():
+            raise ValueError("Enter who reviewed the passages (name or initials).")
+        return {"decisions": out, "acknowledged_by": self.who.get().strip()}
+
+    def _ok(self):
+        try:
+            self.result = self.decisions()
+        except ValueError as e:
+            self.err.configure(text=str(e))
+            return
+        self.destroy()
+
+
 class ReferenceDialog(ctk.CTkToplevel):
     """Choose the reference standard for validation (1.8.8 F3). The choice is written into the report."""
 
@@ -1931,7 +2019,7 @@ class AccioApp(ctk.CTk):
         unit, per = ("patient" if has_mrn else "report"), {"Likely": 50, "Possible": 50, "Unlikely": 100}
         sample = review_sample(self.results, per, unit=unit, policy=self._policy())
         design = sampling_design(self.results, sample, per, 2026, unit, self._policy())
-        deid = bool(run_options().get("deid", False))
+        deid = bool(run_options().get("review_deid", True))         # 1.8.8 Q6: redaction ON by default
         pv = review_privacy_preview(sample, self.results, self._policy(), unit, deid)
         flags = ", ".join(f"{n} {c}" for c, n in sorted(pv["flags"].items())) or "none"
         if not messagebox.askyesno(
@@ -1941,9 +2029,13 @@ class AccioApp(ctk.CTk):
                 f"{'ON' if deid else 'OFF (text as written; turn it on in Run options)'}\n"
                 "Report dates: shown (not shifted)\n"
                 f"Possible identifiers still flagged by the automated check: {flags}\n\n"
-                "Automated checks are imperfect. The flagged text will be listed in the key file ('Privacy review' "
-                "sheet) so that you can inspect it BEFORE sharing the workbook. The workbook is pseudonymised, not "
-                "certified de-identified.\n\nCreate the review sample?"):
+                "Automated checks are imperfect. Next you decide, passage by passage, what happens to every flagged "
+                "text (redact, edit, or keep with a reason); your decisions are recorded in the key file. The workbook "
+                "is pseudonymised, not certified de-identified.\n\nContinue?"):
+            return
+        items = review_privacy_items(sample, self.results, self._policy(), unit, deid)
+        privacy = self.privacy_review(items) if items else {"decisions": {}, "acknowledged_by": ""}
+        if privacy is None:
             return
         given = simpledialog.askstring(
             APP_NAME, "Who will review? Names or initials, separated by commas.\nEach reviewer gets their OWN "
@@ -1975,7 +2067,7 @@ class AccioApp(ctk.CTk):
         try:
             out = export_review(sample, p, design, self.results, self._policy(),
                                 profile=self.current_profile(), deid=deid,
-                                overwrite=bool(existing), key_path=kp, reviewers=names)
+                                overwrite=bool(existing), key_path=kp, reviewers=names, privacy_review=privacy)
             _p, key_path = out
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
@@ -2204,6 +2296,12 @@ class AccioApp(ctk.CTk):
             if b is not None:
                 b.configure(state="normal")
         self._show_validation()
+
+    def privacy_review(self, items):
+        """Passage-level review of every flagged passage (PrivacyReviewDialog). None = cancelled."""
+        dlg = PrivacyReviewDialog(self, items)
+        self.wait_window(dlg)
+        return dlg.result
 
     def set_reference(self, choice):
         """Recompute validation against the chosen reference standard (Q4). Returns True when applied."""

@@ -740,7 +740,7 @@ class ReviewExportIncomplete(ReviewExportError):
 
 
 def export_review(sample, path, design=None, results=None, policy=None, *, profile=None, pseudonymous=True,
-                  deid=False, overwrite=False, key_path=None, reviewers=None):
+                  deid=True, overwrite=False, key_path=None, reviewers=None, privacy_review=None):
     """Blinded review workbook plus a separate key file. Nothing from Accio's answer is written to the workbook.
 
     Patient-level samples (1.8.4) list EVERY eligible report of each sampled patient and take one patient-level
@@ -824,15 +824,34 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         for k in grouped:
             grouped[k].sort(key=lambda r: (date_key(r.meta.get("Report date", "")) == "",
                                            date_key(r.meta.get("Report date", "")), r.source or r.report_id))
-    from .deid import deidentify_for_review, privacy_scan
-    text_of = (lambda r: deidentify_for_review(r.text, r)) if deid else (lambda r: r.text)
+    from .deid import deidentify_for_review
+    base_text = (lambda r: deidentify_for_review(r.text, r)) if deid else (lambda r: r.text)
     exam_of = (lambda r: deidentify_for_review(str(r.meta.get("Exam", "") or ""), r)) if deid else \
         (lambda r: r.meta.get("Exam", ""))
-    privacy_rows = []                         # (code shown, category, snippet): for the key file, never the workbook
+    # 1.8.8 F7 (Q6): every passage the automated check flags must have the user's decision before export
+    items = review_privacy_items(sample, results, policy, unit, deid)
+    decided = check_privacy_review(items, privacy_review)
+    edits = {}
+    for it in items:
+        d = decided[it["key"]]
+        rep = {"redact": "[REDACTED]", "edit": d.get("text", ""), "keep": it["passage"]}[d["action"]]
+        edits.setdefault(it["report"], []).append((it["start"], it["end"], rep))
+
+    def text_of(r):
+        t = base_text(r)
+        for a, b, rep in sorted(edits.get(review_id(r, "report"), []), reverse=True):
+            t = t[:a] + rep + t[b:]
+        return t
+    privacy_rows = []                         # one row per flagged passage, with the decision: key file only
+    by_report = {}
+    for it in items:
+        by_report.setdefault(it["report"], []).append(it)
 
     def scan(code, r):
-        for cat, snip in privacy_scan(text_of(r)):
-            privacy_rows.append((code, cat, snip))
+        for it in by_report.get(review_id(r, "report"), []):
+            d = decided[it["key"]]
+            privacy_rows.append((code, it["category"], it["context"], d["action"],
+                                 d.get("text", "") if d["action"] == "edit" else "", d.get("reason", "")))
 
     # identifiers the reviewer sees
     def rcode(i):
@@ -914,7 +933,10 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
                                       else "MRN / source shown to reviewer")
     design["Report text"] = ("rule-based redaction (names/IDs/contacts/addresses/dates of birth; report dates "
                              "kept)" if deid else "as written (no redaction)")
-    design["Privacy flags"] = f"{len(privacy_rows)} possible identifiers flagged for human review (key file)"
+    n_act = {a: sum(1 for r in privacy_rows if r[3] == a) for a in ("redact", "edit", "keep")}
+    design["Privacy flags"] = (f"{len(privacy_rows)} passage(s) flagged by the automated check, each reviewed before "
+                               f"export: {n_act['redact']} redacted, {n_act['edit']} edited, {n_act['keep']} kept "
+                               "with a reason (key file, 'Privacy review')")
     pr = wb.create_sheet("Protocol")
     _header(pr, ["Topic", "Instruction"], [30, 120])
     for row in review_protocol(profile, policy or design.get("Policy", ""), period, unit):
@@ -964,8 +986,22 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     _header(rc, [COPY_ID, "Copy #", REVIEWER, "Review ID shown", ROW_CHECK], [18, 8, 24, 16, 14])
     for row in copy_rows:
         _append(rc, [row[k] for k in (COPY_ID, "Copy #", REVIEWER, "Review ID shown", ROW_CHECK)])
+    from .deid import RULESET_VERSION
+    import datetime as _dt
     pv = kb.create_sheet("Privacy review")
-    _header(pv, ["Review ID / Report ID shown", "Category", "Text around it (as shown to the reviewer)"], [22, 22, 100])
+    for row in (["Privacy review completed", "yes (every flagged passage has a decision)"],
+                ["Reviewed by", (privacy_review or {}).get("acknowledged_by", "") or "—"],
+                ["Export time", _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
+                ["Redaction ruleset", RULESET_VERSION + (" (rule-based redaction ON)" if deid else
+                                                         " (redaction OFF: text as written)")],
+                ["Passages flagged", len(privacy_rows)],
+                ["Redacted / edited / kept", f"{n_act['redact']} / {n_act['edit']} / {n_act['keep']}"],
+                ["Limitation", "Automated checks miss identifiers they have no pattern for. This is not certified "
+                               "de-identification."], []):
+        _append(pv, row)
+    _header_row = ["Review ID / Report ID shown", "Category", "Text around it (before the decision)", "Decision",
+                   "Replacement text", "Reason for keeping"]
+    _append(pv, _header_row)
     for row in privacy_rows:
         _append(pv, list(row))
     if not privacy_rows:
@@ -1039,7 +1075,60 @@ def _copy_saver(data, sheet, cid, name, toks, copy_key, reviewer_key):
     return save
 
 
-def review_privacy_preview(sample, results, policy, unit, deid=False):
+PRIVACY_ACTIONS = ("redact", "edit", "keep")
+
+
+def review_privacy_items(sample, results, policy, unit, deid=True):
+    """Every passage of the text a reviewer would see that the automated check flags (1.8.8 F7): a list of
+    {"key", "report", "category", "start", "end", "passage", "context"}. The key ties a decision to this exact
+    passage of this exact report text."""
+    from .deid import _snip, deidentify_for_review, privacy_spans
+    from .eligibility import eligible
+    from .research import patient_key, review_id
+    if unit == "patient" and results is not None:
+        keys = {patient_key(r) for r in sample}
+        reps = [r for r in eligible(results, policy) if patient_key(r) in keys]
+    else:
+        reps = list(sample)
+    out = []
+    for r in reps:
+        t = deidentify_for_review(r.text, r) if deid else (r.text or "")
+        rk = review_id(r, "report")
+        for cat, a, b in privacy_spans(t):
+            out.append({"key": f"{rk}|{a}|{b}|{cat}", "report": rk, "category": cat, "start": a, "end": b,
+                        "passage": t[a:b], "context": _snip(t, a, b, 60)})
+    return out
+
+
+def check_privacy_review(items, privacy_review):
+    """The decision for every flagged passage, or ReviewExportError (nothing written). privacy_review =
+    {"decisions": {key: {"action": "redact" | "edit" | "keep", "text": replacement, "reason": why kept}},
+    "acknowledged_by": name}. Keeping a passage needs a reason; editing needs replacement text."""
+    if not items:
+        return {}
+    if not privacy_review:
+        raise ReviewExportError(f"{len(items)} passage(s) flagged by the privacy check have not been reviewed. A "
+                                "passage-level privacy review is required before the reviewer workbook is written.")
+    dec = privacy_review.get("decisions") or {}
+    problems = []
+    for it in items:
+        d = dec.get(it["key"])
+        if not d or d.get("action") not in PRIVACY_ACTIONS:
+            problems.append(f"no decision for “{it['passage']}”")
+        elif d["action"] == "keep" and not str(d.get("reason") or "").strip():
+            problems.append(f"“{it['passage']}” is kept without a reason")
+        elif d["action"] == "edit" and not str(d.get("text") or "").strip():
+            problems.append(f"“{it['passage']}” is edited to empty text (choose redact instead)")
+    stale = set(dec) - {it["key"] for it in items}
+    if stale:
+        problems.append(f"{len(stale)} decision(s) refer to passages that are no longer in the text (review again)")
+    if problems:
+        raise ReviewExportError("The privacy review is incomplete; nothing was written.\n• " + "\n• ".join(problems[:10])
+                                + (f"\n• … and {len(problems) - 10} more" if len(problems) > 10 else ""))
+    return dec
+
+
+def review_privacy_preview(sample, results, policy, unit, deid=True):
     """Before exporting: which possible identifiers the automated check still sees in the text the reviewer
     would get. Returns {"reports": n, "deid": bool, "flags": {category: count}}. Counts only; nothing certified."""
     from .deid import deidentify_for_review, privacy_scan

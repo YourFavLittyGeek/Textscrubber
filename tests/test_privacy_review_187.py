@@ -81,12 +81,24 @@ def _cohort():
             R("b1", "55502", "Unlikely", "2025-02-02", "Normal study. Dr Who reviewed.")]
 
 
-def _export(tmp_path, deid):
+def _export(tmp_path, deid, action="keep"):
+    """1.8.8 F7: every flagged passage needs a decision; here the user keeps each one with a reason (so that the
+    text checks below see exactly what the redaction rules alone produce)."""
+    from accio.export import review_privacy_items
     res = _cohort()
     by = {r.source: r for r in res}
     s = [by["a1"], by["b1"]]
     d = sampling_design(res, s, {"Likely": 1, "Unlikely": 1}, 1, "patient", POL)
-    return export_review(s, tmp_path / "rev.xlsx", d, res, POL, deid=deid)
+    items = review_privacy_items(s, res, POL, "patient", deid)
+    pr = {"decisions": {i["key"]: {"action": action, "reason": "clinically needed (test)"} for i in items},
+          "acknowledged_by": "tester"}
+    return export_review(s, tmp_path / "rev.xlsx", d, res, POL, deid=deid, privacy_review=pr)
+
+
+def _flag_rows(k):
+    rows = list(load_workbook(k)["Privacy review"].iter_rows(values_only=True))
+    i = next(n for n, r in enumerate(rows) if r and r[0] == "Review ID / Report ID shown")
+    return rows[i + 1:]
 
 
 def test_review_export_redacted_with_chronology(tmp_path):
@@ -108,7 +120,7 @@ def test_review_export_as_written_is_labelled_and_flagged(tmp_path):
     w, k = _export(tmp_path, deid=False)
     about = {r[0]: r[1] for r in load_workbook(w)["About"].iter_rows(values_only=True)}
     assert "AS WRITTEN" in about["Privacy"]
-    flags = list(load_workbook(k)["Privacy review"].iter_rows(min_row=2, values_only=True))
+    flags = _flag_rows(k)
     cats = {r[1] for r in flags}
     assert "possible name" in cats and "number of 5+ digits" in cats and "date" in cats
     assert all(str(r[0]).startswith("RV-") for r in flags)                          # located by review code
@@ -132,4 +144,4 @@ def test_gui_privacy_review_shown_first_and_can_cancel(tmp_path, monkeypatch):
     monkeypatch.setattr(g.filedialog, "asksaveasfilename", lambda **kw: str(tmp_path / "rev.xlsx"))
     app.make_review_sample()
     assert len(asked) == 1 and "Privacy review" in asked[0] and "not certified" in asked[0].lower()
-    assert "OFF" in asked[0] and list(tmp_path.iterdir()) == [] and msgs == []
+    assert "ON" in asked[0] and list(tmp_path.iterdir()) == [] and msgs == []   # 1.8.8 Q6: redaction on by default
