@@ -74,7 +74,8 @@ Research & Validation, Export & Reports, Test a Profile, Settings & Diagnostics.
 `project_id`.
 
 * Version 1 (1.9) files open in 1.10 and are migrated in memory; they are rewritten only when saved.
-* A file written by a newer Accio (format version > 2) is opened read-only for saving: 1.10 refuses to overwrite it.
+* A file written by a newer Accio (format version > 2) is refused with a message to open it in that version, and
+  1.10 refuses to save over it.
 * Unknown top-level sections are kept and written back unchanged.
 * When a project holds 1.10-only data (corrections, audit trail, several sources), the results are stored under
   `results_v2` and `results` is left empty, so Accio 1.9 cannot open the file and then save over the new sections.
