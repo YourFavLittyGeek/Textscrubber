@@ -106,13 +106,13 @@ def _as_truth(states):
 # ------------------------------------------------------------------ operations that must be ACCEPTED ----------
 def test_unchanged_workbook_maps_every_patient_exactly(tmp_path):
     _res, w, k = _pair(tmp_path)
-    st, _ = _import(_reviewed(w, k, tmp_path / "r.xlsx"), k)
+    st, _ = _import(_reviewed(w, k, tmp_path / "reviewed.xlsx"), k)
     assert _as_truth(st) == TRUTH
 
 
 def test_whole_rows_sorted_accepted_with_exact_mapping(tmp_path):
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
 
     st, _ = _import(_edit(p, _sort_rows), k)
     assert _as_truth(st) == TRUTH
@@ -122,7 +122,7 @@ def test_contiguous_block_from_id_to_row_check_sorted_keeps_labels(tmp_path):
     """Spreadsheets sort ONE contiguous range. Review ID is left of the label and notes, the row check is right of
     them, so any sorted range holding both the ID and the row check also holds the label and notes."""
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
 
     def sort_block(ws):
         ii, _li, _ni, ti = _cols(ws)
@@ -137,7 +137,7 @@ def test_contiguous_block_from_id_to_row_check_sorted_keeps_labels(tmp_path):
 
 def test_label_and_note_edits_accepted(tmp_path):
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
     cw = read_design(k)["crosswalk"]
 
     def change(ws):
@@ -153,7 +153,7 @@ def test_copying_a_label_value_between_rows_is_an_answer_for_that_row(tmp_path):
     """Copying only label cells is the reviewer giving the same answer to another patient: it is accepted and
     attributed to the patient of the row it was pasted into (never to the source row's patient)."""
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
     cw = read_design(k)["crosswalk"]
 
     def copy_label(ws):
@@ -214,14 +214,14 @@ REFUSED = {
 @pytest.mark.parametrize("op", REFUSED)
 def test_row_association_changes_are_refused(tmp_path, op):
     _res, w, k = _pair(tmp_path)
-    p = _edit(_reviewed(w, k, tmp_path / "r.xlsx"), REFUSED[op])
+    p = _edit(_reviewed(w, k, tmp_path / "reviewed.xlsx"), REFUSED[op])
     with pytest.raises(KeyMismatchError):
         _import(p, k)
 
 
 def test_refusal_message_is_actionable(tmp_path):
     _res, w, k = _pair(tmp_path)
-    p = _edit(_reviewed(w, k, tmp_path / "r.xlsx"), _ids_only_sorted)
+    p = _edit(_reviewed(w, k, tmp_path / "reviewed.xlsx"), _ids_only_sorted)
     with pytest.raises(KeyMismatchError) as e:
         _import(p, k)
     m = str(e.value)
@@ -230,7 +230,7 @@ def test_refusal_message_is_actionable(tmp_path):
 
 def test_about_sheet_without_row_integrity_version_refused(tmp_path):
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
     wb = load_workbook(p)
     for row in wb["About"].iter_rows():
         if row[0].value == "Row integrity version":
@@ -244,7 +244,7 @@ def test_ids_supplied_apart_from_their_rows_refused(tmp_path):
     """The verified (ID, row check) pairs and the ID list must be the same rows: a caller cannot pass the IDs of
     one order and the rows of another."""
     _res, w, k = _pair(tmp_path)
-    info = read_review_workbook(_reviewed(w, k, tmp_path / "r.xlsx"))
+    info = read_review_workbook(_reviewed(w, k, tmp_path / "reviewed.xlsx"))
     with pytest.raises(KeyMismatchError, match="do not come from the checked rows"):
         translate_verified({}, read_design(k), {**info, "ids": list(reversed(info["ids"]))})
 
@@ -448,7 +448,7 @@ def _calc_sort(desktop, path, cols, key=0):  # noqa: C901
 
 def test_libreoffice_round_trip_keeps_row_checks(tmp_path, calc):
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
     import uno
     from com.sun.star.beans import PropertyValue
     pv = PropertyValue()
@@ -465,7 +465,7 @@ def test_libreoffice_round_trip_keeps_row_checks(tmp_path, calc):
 
 def test_libreoffice_sorting_only_the_id_column_is_refused(tmp_path, calc):
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
     ws = load_workbook(p)["Patient labels"]
     col = "ABCDEFGHIJKLMNOP"[_cols(ws)[0]]
     _calc_sort(calc, p, col)
@@ -475,7 +475,7 @@ def test_libreoffice_sorting_only_the_id_column_is_refused(tmp_path, calc):
 
 def test_libreoffice_sorting_whole_rows_is_accepted(tmp_path, calc):
     _res, w, k = _pair(tmp_path)
-    p = _reviewed(w, k, tmp_path / "r.xlsx")
+    p = _reviewed(w, k, tmp_path / "reviewed.xlsx")
     ws = load_workbook(p)["Patient labels"]
     last = "ABCDEFGHIJKLMNOP"[ws.max_column - 1]
     _calc_sort(calc, p, f"A:{last}", key=_cols(ws)[0])     # every column, keyed on Review ID
