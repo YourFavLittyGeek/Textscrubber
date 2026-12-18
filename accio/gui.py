@@ -21,6 +21,7 @@ from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Pr
 from .export import (ReviewExportError, ReviewExportIncomplete, export, export_adjudication, export_review,
                      export_validation, key_path_for, review_privacy_preview)
 from .pipeline import guard_incomplete, prepare_reports
+from .transact import key_location_warnings, list_incomplete, recover
 from .research import (DESIGNS, collect_label_states, inter_rater, label_column_problem, learn_weights, parse_label,
                        review_sample, sampling_design,
                        sha256_file, validate)
@@ -1491,6 +1492,40 @@ class AccioApp(ctk.CTk):
                 pass
         if last.exists() and self.settings.get("autosave", True):
             self.after(400, lambda: self.open_project(str(last), quiet=True))
+        self.after(700, self.check_interrupted_exports)
+
+    def check_interrupted_exports(self):
+        """1.8.8 (F5): exports that did not finish (crash, power loss, failed rollback) are shown at start-up with
+        what is on disk. Nothing is deleted or restored unless the user chooses it."""
+        from .export import verify_published_pair
+        try:
+            items = list_incomplete()
+        except OSError:
+            return
+        for it in items:
+            lines = [f"Transaction: {it['txid']}  (started {it['started']}, last step: {it['state']})",
+                     f"Recovery folder: {it['recovery_dir']}", ""]
+            for role, f in it["files"].items():
+                lines.append(f"• {role}: {f['destination']}\n    on disk: {f['on_disk']}"
+                             + ("; previous version kept" if f["previous_version_kept"] else "")
+                             + ("; temporary .part file present" if f["part_file"] else ""))
+            lines += ["", it["sensitive"], "",
+                      "Yes = restore the previous state (remove only files this export wrote, put back the files "
+                      "it replaced).",
+                      ("No = keep the new files (they are all in place; they will be checked as a pair first)."
+                       if it["all_new_published"] else "No = not available: the new files are not all in place."),
+                      "Cancel = decide later (you will be asked again next time)."]
+            ans = messagebox.askyesnocancel(APP_NAME + " — export did not finish", "\n".join(lines))
+            if ans is None or (ans is False and not it["all_new_published"]):
+                continue
+            res = recover(it["txid"], "restore" if ans else "keep", verify=verify_published_pair)
+            if res["ok"]:
+                messagebox.showinfo(APP_NAME, ("Previous state restored." if ans else "New files kept.")
+                                    + (f"\nReplaced files were kept in “{res['previous_dir']}”."
+                                       if res.get("previous_dir") else ""))
+            else:
+                messagebox.showerror(APP_NAME, "Recovery could not finish:\n\n• " + "\n• ".join(res["problems"])
+                                     + f"\n\nNothing else was changed. The recovery folder is “{it['recovery_dir']}”.")
 
     def _poll(self):
         """Run UI updates posted by the worker thread (Tk is not thread-safe)."""
@@ -1546,6 +1581,9 @@ class AccioApp(ctk.CTk):
         if self.settings.get("autosave", True):
             self.autosave_sw.select()
         self.autosave_sw.pack(fill="x", padx=8, pady=(8, 0))
+        ctk.CTkButton(foot, text="Key files folder…", font=F(12), height=26, fg_color="transparent",
+                      text_color=INK2, hover_color=CARD2, anchor="w",
+                      command=self.choose_key_dir).pack(fill="x", padx=8, pady=(4, 0))
         hline(foot, pady=(12, 8))
         ctk.CTkLabel(foot, text="Developed by", font=ctk.CTkFont(family=FONT, size=10, slant="italic"),
                      text_color=MUTED, anchor="w", height=14).pack(fill="x", padx=8)
@@ -1843,7 +1881,15 @@ class AccioApp(ctk.CTk):
                 "sheet) so that you can inspect it BEFORE sharing the workbook. The workbook is pseudonymised, not "
                 "certified de-identified.\n\nCreate the review sample?"):
             return
-        existing = [x.name for x in (Path(p), key_path_for(p)) if x.exists()]
+        kdir = load_settings().get("key_dir") or None
+        kp = key_path_for(p, kdir)
+        warn = key_location_warnings(kp, p)
+        if warn and not messagebox.askyesno(
+                APP_NAME, "Where the key file will be saved:\n" + str(kp) + "\n\n• " + "\n• ".join(warn)
+                + "\n\nThe key file links review codes to MRNs. Choose another keys folder in Settings, or press Yes "
+                "to save it there anyway."):
+            return
+        existing = [x.name for x in (Path(p), kp) if x.exists()]
         if existing and not messagebox.askyesno(
                 APP_NAME, "These files already exist:\n\n• " + "\n• ".join(existing) + "\n\nReplace BOTH? An "
                 "existing key file is the only link between review codes and patients for any workbook already sent "
@@ -1851,9 +1897,10 @@ class AccioApp(ctk.CTk):
                 "and pick another name."):
             return
         try:
-            _p, key_path = export_review(sample, p, design, self.results, self._policy(),
-                                         profile=self.current_profile(), deid=deid,
-                                         overwrite=bool(existing))
+            out = export_review(sample, p, design, self.results, self._policy(),
+                                profile=self.current_profile(), deid=deid,
+                                overwrite=bool(existing), key_path=kp)
+            _p, key_path = out
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
         except ReviewExportIncomplete as e:    # files may be on disk in an unsafe state: say exactly what to do
@@ -1864,9 +1911,15 @@ class AccioApp(ctk.CTk):
                                         "duplicate policy in Run options, then press “Review sample…” again.")
         unit = ("patients (all their eligible reports grouped for one patient-level label)" if has_mrn
                 else "reports")
+        extra = ""
+        if getattr(out, "previous_dir", None):
+            extra += f"\n\nThe files you replaced were kept in\n“{out.previous_dir}”."
+        if getattr(out, "cleanup_error", None):
+            messagebox.showwarning(APP_NAME, "The review sample was saved, but clean-up failed:\n\n"
+                                   + out.cleanup_error)
         messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} {unit} saved.\n\n"
-                                      f"Accio's own answers were saved separately to\n“{Path(key_path).name}”"
-                                      " — keep that file away from the reviewer.\n\n"
+                                      f"Accio's own answers (the key file) were saved separately to\n“{key_path}”"
+                                      " — keep that file away from the reviewer." + extra + "\n\n"
                                       "The reviewer sees review codes (RV-0001…), not MRNs; the key file holds "
                                       "the crosswalk. The 'Protocol' sheet says how to decide each patient's "
                                       "label (1 / 0 / I).\n\n"
@@ -2422,6 +2475,19 @@ class AccioApp(ctk.CTk):
     # ------------------------------------------------------------ projects
     def _project_extra(self):
         return {"last_output": self.last_output, "input": self.in_path.get(), "mapping": self.mapping}
+
+    def choose_key_dir(self):
+        """Q3: key files (review code -> MRN) are kept in their own folder, Documents/Accio/keys by default."""
+        from .transact import default_keys_dir
+        cur = load_settings().get("key_dir") or str(default_keys_dir())
+        d = filedialog.askdirectory(title="Folder for key files (they contain MRNs)", initialdir=cur)
+        if not d:
+            return
+        warn = key_location_warnings(Path(d) / "x.xlsx")
+        if warn and not messagebox.askyesno(APP_NAME, "• " + "\n• ".join(warn) + "\n\nUse this folder anyway?"):
+            return
+        save_settings(key_dir=d)
+        messagebox.showinfo(APP_NAME, f"Key files will be saved in\n“{d}”.")
 
     def _autosave_toggled(self):
         on = bool(self.autosave_sw.get())

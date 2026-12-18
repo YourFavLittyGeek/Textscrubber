@@ -1,0 +1,7 @@
+exit code: 70 
+Left in the folder given to the reviewer:
+   .accio-export-hi4nuu0i
+   .accio-export-hi4nuu0i/key.xlsx
+   .accio-export-hi4nuu0i/review.xlsx
+Any file there containing an MRN:
+   ['.accio-export-hi4nuu0i/key.xlsx']

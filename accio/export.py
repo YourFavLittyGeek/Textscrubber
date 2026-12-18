@@ -667,10 +667,19 @@ def review_protocol(profile=None, policy="", period=("", ""), unit="patient"):
     return rows
 
 
-def key_path_for(path):
-    """The key file saved with a reviewer workbook."""
-    p = Path(path)
-    return p.with_name(p.stem + " - Accio key (do not share).xlsx")
+def key_path_for(path, key_dir=None):
+    """Default location of the key file for a reviewer workbook (1.8.8, Q3): a separate keys folder
+    (Documents/Accio/keys unless the user chose another), never beside the workbook by default."""
+    from .transact import KEY_SUFFIX, default_keys_dir
+    return Path(key_dir or default_keys_dir()) / (Path(path).stem + KEY_SUFFIX)
+
+
+class ExportResult(tuple):
+    """(workbook path, key path) plus what happened: transaction id, where replaced files were kept, and any
+    clean-up problem that the user must be told about."""
+    txid = None
+    previous_dir = None
+    cleanup_error = None
 
 
 class ReviewExportIncomplete(ReviewExportError):
@@ -678,7 +687,7 @@ class ReviewExportIncomplete(ReviewExportError):
 
 
 def export_review(sample, path, design=None, results=None, policy=None, *, profile=None, pseudonymous=True,
-                  deid=False, overwrite=False):
+                  deid=False, overwrite=False, key_path=None):
     """Blinded review workbook plus a separate key file. Nothing from Accio's answer is written to the workbook.
 
     Patient-level samples (1.8.4) list EVERY eligible report of each sampled patient and take one patient-level
@@ -699,7 +708,10 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
                            patient_key, review_id)
     if not design:
         raise ReviewExportError("A review workbook needs the sampling design (sampling_design()).")
-    dest_wb, dest_key = Path(path), key_path_for(path)
+    dest_wb = Path(path)
+    dest_key = Path(key_path) if key_path else key_path_for(path)
+    if dest_key.resolve() == dest_wb.resolve():
+        raise ReviewExportError("The key file and the reviewer workbook cannot be the same file.")
     existing = [x for x in (dest_wb, dest_key) if x.exists()]
     if existing and not overwrite:
         raise ReviewExportError("Not overwritten without permission: " + ", ".join(f"“{x.name}”" for x in existing)
@@ -969,81 +981,70 @@ def _check_review_pair(wb_path, key_path, expect):
 
 
 def _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite):
-    """Write both files to a private temporary folder next to the destination, check them as a pair, then
-    publish them with os.replace (atomic per file on the same volume). Two files cannot be published in one
-    atomic step on ordinary file systems: if publishing the second file fails, the first is rolled back and any
-    file it replaced is restored; existing files are moved aside (not deleted) until both are in place.
-    If even the rollback fails, ReviewExportIncomplete names every file involved and what to do."""
-    import shutil
-    import tempfile
+    """Publish the workbook and key as one checked pair (1.8.8, F5). Both are written into a transaction folder in
+    Accio's protected area (transact.py) - never into the destination folder - and checked as a pair. Existing
+    files are moved into that folder (not deleted), the new files are copied next to their destination under a
+    temporary name and renamed into place, and the published pair is checked again. Any handled failure rolls
+    back; a crash leaves a journal that Accio offers to recover at the next start. If the rollback itself fails,
+    ReviewExportIncomplete names the recovery folder."""
+    from .transact import Transaction
     try:
-        tmp = Path(tempfile.mkdtemp(prefix=".accio-export-", dir=dest_wb.parent))
+        dest_key.parent.mkdir(parents=True, exist_ok=True)
+        tx = Transaction("review export", {"workbook": dest_wb, "key": dest_key})
     except OSError as e:
-        raise ReviewExportError(f"Cannot write in “{dest_wb.parent}” ({type(e).__name__}: {e}); nothing was "
-                                "written.") from e
-    keep_tmp = False
+        raise ReviewExportError(f"Cannot prepare the export ({type(e).__name__}: {e}); nothing was written.") from e
     try:
-        t_wb, t_key = tmp / "review.xlsx", tmp / "key.xlsx"
         try:
-            wb.save(t_wb)
-            kb.save(t_key)
+            wb.save(tx.new_path("workbook"))
+            kb.save(tx.new_path("key"))
         except OSError as e:
             raise ReviewExportError(f"Writing the files failed ({type(e).__name__}: {e}); nothing was published "
                                     "and existing files were not touched.") from e
-        _check_review_pair(t_wb, t_key, expect)
+        tx.generated()
+        _check_review_pair(tx.new_path("workbook"), tx.new_path("key"), expect)
+        tx.set_state("validated")
         try:
-            _publish_pair([(t_wb, dest_wb), (t_key, dest_key)], tmp, overwrite)
-        except ReviewExportIncomplete:
-            keep_tmp = True                   # it may hold the user's previous files: never delete it
-            raise
-    finally:
-        if not keep_tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
-    return dest_wb, dest_key
-
-
-def _publish_pair(pairs, tmp, overwrite):
-    import os
-    done = []                                  # (destination, backup of what it replaced or None)
-    try:
-        for src, dest in pairs:
-            backup = None
-            if dest.exists():
-                if not overwrite:
-                    raise ReviewExportError(f"“{dest.name}” appeared while exporting; nothing was published.")
-                backup = tmp / ("previous-" + dest.name)
-                os.replace(dest, backup)        # moved aside, restored on failure
-            done.append((dest, backup))
-            os.replace(src, dest)
+            tx.preserve_originals(overwrite)
+            tx.publish()
+        except FileExistsError as e:
+            raise ReviewExportError(f"“{e}” appeared while exporting; nothing was published.") from e
+        except OSError as e:
+            raise ReviewExportError(f"Publishing the files failed ({type(e).__name__}: {e}); nothing was changed "
+                                    "(any previous files were restored).") from e
+        _check_review_pair(dest_wb, dest_key, expect)
     except BaseException as e:
-        # every destination in `done` either does not exist or holds OUR new file (an existing file was moved
-        # aside first), so removing it never deletes the user's data; then the previous version is put back
-        failed = []
-        for dest, backup in reversed(done):
-            try:
-                if dest.exists():
-                    os.remove(dest)
-                if backup is not None:
-                    os.replace(backup, dest)
-            except OSError:
-                failed.append((dest, backup))
-        if failed:
-            kept = Path(tmp.parent) / (tmp.name.lstrip(".") + "-recovery")
-            try:
-                os.replace(tmp, kept)
-            except OSError:
-                kept = tmp
+        tx.journal["errors"].append(f"{type(e).__name__}: {e}")
+        problems = tx.rollback()
+        if problems:
             raise ReviewExportIncomplete(
-                "Export failed and could not be fully undone. Do NOT give either file to a reviewer. Affected: "
-                + "; ".join(f"“{d.name}”" + (f" (your previous version is in “{kept.name}”)" if b else "")
-                            for d, b in failed)
-                + ". Delete the new review workbook and key, restore any previous version from that folder, and "
-                  "export again.") from e
-        if isinstance(e, ReviewExportError) or not isinstance(e, Exception):
-            raise
-        raise ReviewExportError(f"Publishing the files failed ({type(e).__name__}: {e}); nothing was changed "
-                                "(any previous files were restored).") from e
+                "Export failed and could not be fully undone. Do NOT give either file to a reviewer. "
+                + "; ".join(problems) + f". Your previous files and the journal are in the recovery folder “{tx.dir}”;"
+                " Accio will offer to restore them the next time it starts.") from e
+        err = tx.discard()
+        if err:
+            if isinstance(e, ReviewExportError):
+                raise ReviewExportError(f"{e}\n\n{err}") from e
+        raise
+    info = tx.finish()
+    res = ExportResult((dest_wb, dest_key))
+    res.txid, res.previous_dir, res.cleanup_error = tx.txid, info["previous_dir"], info["cleanup_error"]
+    return res
 
+
+def verify_published_pair(destinations):
+    """Used by start-up recovery before keeping files from an interrupted export: the published files must check
+    out as one pair against the key's own design."""
+    from openpyxl import load_workbook
+    from .research import MAPPING_DIGEST, read_design
+    d = read_design(destinations["key"])
+    kb = load_workbook(destinations["key"], read_only=True)
+    try:
+        n = sum(1 for r in kb["Accio key"].iter_rows(min_row=2, values_only=True) if r and r[0] is not None)
+    finally:
+        kb.close()
+    _check_review_pair(Path(destinations["workbook"]), Path(destinations["key"]),
+                       {"Design ID": d.get("Design ID"), "Cohort fingerprint": d.get("Cohort fingerprint"),
+                        MAPPING_DIGEST: d.get(MAPPING_DIGEST), "units": n})
 
 
 def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, deid, stable_pct, policy=None):
