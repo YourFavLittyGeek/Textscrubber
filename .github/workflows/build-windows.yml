@@ -3,7 +3,7 @@ name: Build Windows installer
 on:
   push:
     tags: ["v*"]
-    branches: ["claude/festive-euler-l0h68q", "claude/accio-audit-rebuild", "claude/accio-1.8.8-research-integrity", "claude/accio-1.9-functional"]
+    branches: ["claude/festive-euler-l0h68q", "claude/accio-audit-rebuild", "claude/accio-1.8.8-research-integrity", "claude/accio-1.9-functional", "claude/accio-1.10-web"]
   pull_request:
     branches: ["main", "claude/accio-audit-rebuild"]
   workflow_dispatch:
@@ -23,32 +23,72 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt -c requirements-lock.txt pyinstaller==6.22.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Frontend (type check, component tests, fresh build that is then packaged)
+        shell: pwsh
+        run: |
+          cd web
+          npm ci
+          npm test
+          npm run build
       - name: Lint
         run: python -m pyflakes accio
       - name: Tests (unit, integration, statistics, privacy, regression)
         run: python -m pytest -ra tests --junitxml=test-results.xml
       - name: End-to-end workflow through the real window (synthetic demo project)
         run: python demo/e2e_workflow.py e2e-out
+      - name: Browser end-to-end through the real Accio Web server (synthetic demo project)
+        run: |
+          python -m pip install playwright
+          python -m playwright install chromium
+          python demo/web_e2e.py web-e2e-out
       - name: Version consistency
         shell: pwsh
         run: |
           $v = (python -c "import accio; print(accio.__version__)")
           if (-not (Select-String -Path installer.iss -Pattern "AppVersion `"$v`"" -Quiet)) { throw "installer.iss version differs from $v" }
+          if (-not (Select-String -Path installer-web.iss -Pattern "AppVersion `"$v`"" -Quiet)) { throw "installer-web.iss version differs from $v" }
           if (-not (Select-String -Path README.md -Pattern "# Accio v$v" -Quiet)) { throw "README header differs from $v" }
       - name: Build Accio.exe
         run: pyinstaller --noconfirm --windowed --name Accio --icon assets\accio.ico --add-data "profiles;profiles" --add-data "assets;assets" --add-data "demo/Accio demo project;demo/Accio demo project" --collect-all customtkinter --collect-submodules accio run_accio.py
-      - name: Build installer
+      - name: Build Accio Web.exe (separate program; bundled Python and prebuilt frontend)
+        run: pyinstaller --noconfirm --windowed --name "Accio Web" --icon assets\accio.ico --add-data "profiles;profiles" --add-data "assets;assets" --add-data "accio/web/static;accio/web/static" --collect-submodules accio --collect-submodules uvicorn --hidden-import multipart run_accio_web.py
+      - name: Build installers
         shell: pwsh
         run: |
           $env:ACCIO_VERSION = (python -c "import accio; print(accio.__version__)")
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer-web.iss
       - name: Self-test of the frozen program (no window)
         shell: pwsh
         run: |
           $p = Start-Process -FilePath dist\Accio\Accio.exe -ArgumentList "--self-test", "$PWD\selftest-frozen.json" -Wait -PassThru
           Get-Content selftest-frozen.json
           if ($p.ExitCode -ne 0) { throw "frozen self-test failed (exit $($p.ExitCode))" }
+      - name: Self-test of the frozen Accio Web (starts its server on 127.0.0.1, checks frontend and security, stops)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\Accio Web\Accio Web.exe" -ArgumentList "--self-test", "$PWD\selftest-web-frozen.json" -Wait -PassThru
+          Get-Content selftest-web-frozen.json
+          if ($p.ExitCode -ne 0) { throw "frozen web self-test failed (exit $($p.ExitCode))" }
+      - name: Accio Web silent install, installed self-test, silent uninstall (desktop install untouched)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\Accio-Web-Setup-*.exe | Select-Object -First 1
+          $i = Start-Process -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/LOG=install-web.log" -Wait -PassThru
+          if ($i.ExitCode -ne 0) { Get-Content install-web.log; throw "silent web install failed (exit $($i.ExitCode))" }
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\Accio Web\Accio Web.exe"
+          if (-not (Test-Path $exe)) { Get-Content install-web.log; throw "Accio Web.exe not found at $exe" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "$PWD\selftest-web-installed.json" -Wait -PassThru
+          Get-Content selftest-web-installed.json
+          if ($p.ExitCode -ne 0) { throw "installed web self-test failed (exit $($p.ExitCode))" }
+          $un = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs\Accio Web") -Filter "unins*.exe" | Select-Object -First 1
+          $u = Start-Process -FilePath $un.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "silent web uninstall failed (exit $($u.ExitCode))" }
+          if (Test-Path $exe) { throw "Accio Web.exe still present after uninstall" }
       - name: Silent install, self-test of the installed program, silent uninstall
         shell: pwsh
         run: |
@@ -74,6 +114,7 @@ jobs:
           name: Accio-Windows
           path: |
             dist/Accio-Setup-*.exe
+            dist/Accio-Web-Setup-*.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -83,4 +124,8 @@ jobs:
             e2e-out/e2e_log.json
             selftest-frozen.json
             selftest-installed.json
+            selftest-web-frozen.json
+            selftest-web-installed.json
+            web-e2e-out/web_e2e.json
             install.log
+            install-web.log

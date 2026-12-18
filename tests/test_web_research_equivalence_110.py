@@ -4,9 +4,7 @@ Desktop side: the real desktop worker (AccioApp._worker) and the same service tr
 Web side: the HTTP API. Same synthetic inputs, same options, same sampling seed -> the outputs must be identical
 (classification, scores, measurements, duplicates, sample, weights, reviewer metrics, adjudication, reference,
 learned profile, Excel results). Synthetic data only."""
-import io
 import json
-import shutil
 import types
 from pathlib import Path
 
@@ -101,7 +99,6 @@ def _sheet_values(path, skip_sheets=("About", "Run information")):
 
 def test_research_workflow_and_desktop_web_equivalence(web, tmp_path):     # noqa: F811
     from accio import services
-    from accio.cohort import Cohort  # noqa: F401
     c = web
     # ---------------------------------------------------------------- analysis, both sides
     assert c.post("/api/projects", json={"name": "Equivalence"}).status_code == 200

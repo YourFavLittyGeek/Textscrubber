@@ -341,6 +341,7 @@ def test_versions_agree():
     import accio
     v = accio.__version__
     assert f'#define AppVersion "{v}"' in (ROOT / "installer.iss").read_text(encoding="utf-8-sig")
+    assert f'#define AppVersion "{v}"' in (ROOT / "installer-web.iss").read_text(encoding="utf-8-sig")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert readme.startswith(f"# Accio v{v}")
     install = re.findall(r"Accio-Setup-([\d.]+)\.exe", readme.split("## What's new")[0])

@@ -1,4 +1,4 @@
-# Accio v1.9.0
+# Accio v1.10.0
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -11,10 +11,14 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 ### Recommended: one-file installer (nothing else to install)
-Run **`Accio-Setup-1.9.0.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-1.9-functional` → *Accio-Windows* artifact). Artifacts expire after 90 days.
+Run **`Accio-Setup-1.10.0.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for the development branch → *Accio-Windows* artifact). Artifacts expire after 90 days.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
+
+### Accio Web (optional, separate program)
+Run **`Accio-Web-Setup-1.10.0.exe`** (in the same *Accio-Windows* artifact) to get **Accio Web**: Accio in your browser,
+on this computer only. It is independent of the desktop app. See `docs/INSTALL.md` and `docs/WEB_USER_GUIDE.md`.
 
 ### Alternative: from the source folder (needs Python)
 1. Install **Python 3.10 or newer** from <https://www.python.org/downloads/>. During setup, tick **"Add python.exe to PATH"**.
@@ -28,6 +32,21 @@ Run **`Accio-Setup-1.9.0.exe`**. There is no published release yet: the installe
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.10.0
+* **Accio Web**: a second, independent program that shows Accio in your browser. Everything stays on this computer:
+  a small local server (127.0.0.1 only), no internet, no external services. It runs the same rules as the desktop
+  app, and the same input gives identical results (tested).
+* **Several inputs in one analysis** (Accio Web). Each keeps its source, and duplicates are found across inputs.
+* **Patient table and timelines on screen** (Accio Web). Search, filter, evidence, and measurement timelines that say
+  how each lesion was matched; uncertain matches are flagged.
+* **Manual corrections** (Accio Web), kept apart from Accio's original output, with reviewer, time and reason. They
+  are never used for validation or learning.
+* **Safer projects.** Automatic backups, a newer format is never overwritten, and unknown sections are kept.
+* **Fixes from the 1.10 audit**: a stale adjudication ID could remain after loading new reviewers; it is now cleared.
+* Documentation: `docs/INSTALL.md`, `docs/WEB_USER_GUIDE.md`, `docs/DESKTOP_VS_WEB.md`, `docs/DATA_AND_PRIVACY.md`,
+  `docs/WEB_SECURITY.md`, `docs/RESEARCH_WORKFLOW.md`, `docs/CORRECTIONS_AND_PROVENANCE.md`,
+  `docs/KNOWN_LIMITATIONS.md`, `docs/WEB_ARCHITECTURE.md`.
 
 ## What's new in v1.9.0 (working end to end)
 * **Organised around a study.** The window now follows the workflow: **Projects** → **Import & Process** → **Explore Cohort** → **Research & Validation** → **Export & Reports**, with **Test a profile** as a tool.

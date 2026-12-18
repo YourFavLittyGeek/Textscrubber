@@ -1,0 +1,6 @@
+# Accio Web (local browser interface). The desktop app does not need these.
+-r requirements.txt
+fastapi>=0.110
+uvicorn>=0.29
+pydantic>=2.6
+python-multipart>=0.0.9

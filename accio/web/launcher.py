@@ -98,7 +98,7 @@ class Server:
         self.port = port or free_port()
         self.app = create_app(lambda: self.port)
         cfg = uvicorn.Config(self.app, host="127.0.0.1", port=self.port, log_level="warning", access_log=False,
-                             server_header=False, date_header=False, lifespan="off")
+                             server_header=False, date_header=False, lifespan="off", log_config=None)
         self.server = uvicorn.Server(cfg)
         self.thread = threading.Thread(target=self.server.run, name="accio-web-server", daemon=True)
 
@@ -254,7 +254,15 @@ def run_window(srv: Server, open_browser=True):
     root.mainloop()
 
 
+def _ensure_streams():
+    """A windowed (no console) build has no stdout/stderr; give them a sink so nothing fails writing to None."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
 def main(argv=None):
+    _ensure_streams()
     ap = argparse.ArgumentParser(prog="Accio Web")
     ap.add_argument("--no-window", action="store_true")
     ap.add_argument("--no-browser", action="store_true")

@@ -6,7 +6,7 @@ record a correction -> corrections page -> corrected export -> test a profile ->
 reload page (session survives in cookie, CSRF re-fetched) -> one-time link cannot be reused.
 Writes screenshots and a JSON report to OUT.  Usage: python demo/web_e2e.py OUT
 """
-import json, os, sys, tempfile, time
+import json, os, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

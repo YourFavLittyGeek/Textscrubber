@@ -5,7 +5,7 @@ Accio runs on your own computer and sends nothing anywhere. It reads radiology r
 The window follows a study from left to right: **Projects → Import & Process → Explore Cohort → Research & Validation → Export & Reports**. **Test a profile** is a tool for trying one report.
 
 ## 1. Install (Windows 10/11)
-1. Run `Accio-Setup-1.9.0.exe`. No administrator rights are needed.
+1. Run `Accio-Setup-1.10.0.exe`. No administrator rights are needed.
    - If Windows says "Windows protected your PC", click *More info → Run anyway* (the installer is not code-signed).
 2. Open **Accio** from the Start Menu or the Desktop.
 3. Optional check, without a window: `"%LOCALAPPDATA%\Programs\Accio\Accio.exe" --self-test "%USERPROFILE%\Desktop\accio-check.json"`.

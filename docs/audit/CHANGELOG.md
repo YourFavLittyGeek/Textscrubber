@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.10.0 — Accio Web (local browser interface) and audit fixes
+No new classification, sampling, weighting, labelling, reference, adjudication or learning rule. The desktop and web
+programs give identical results on the same input (tested).
+- **Accio Web**: a separate program (`Accio Web.exe`, own installer `Accio-Web-Setup-1.10.0.exe`). It runs a local
+  server on 127.0.0.1 and opens the browser. Pages: Projects (create, open, rename, save, import, export, backups,
+  restore), Import & Process (several files and folders, column mapping, progress, cancel), Explore Cohort (patient
+  table, search, filter, sort, patient detail, evidence, timeline), Corrections, Research & Validation (complete
+  workflow), Export & Reports, Test a Profile, Settings & Diagnostics.
+- Security: one-time launch token, HttpOnly SameSite=Strict session, CSRF token, Host and Origin checks, size limits,
+  upload type and content checks, safe paths, strict CSP, no external resources, no patient data in URLs, storage,
+  logs or errors. See `docs/WEB_SECURITY.md`.
+- Several inputs in one analysis, with source provenance (`Source input`) and duplicates detected across inputs.
+- Manual corrections as a separate, attributed overlay (original kept; reviewer, time, reason, profile digest);
+  withdrawals; corrected view and export; never used for learning, validation or the reference standard.
+- Timelines: existing lesion matching kept; each series states how it was matched (uncertain matches flagged); the
+  existing Increased / Decreased / Stable labels show their margin and a disclaimer.
+- Project format 2: sections `sources`, `runs`, `corrections`, `audit`, a project ID, unknown sections preserved,
+  automatic backups (5 kept), atomic save. A newer format is never overwritten, and files with 1.10-only data
+  cannot be opened and overwritten by 1.9.
+- Audit fixes: stale adjudication ID cleared when reviewers change (M1); all service failures typed (M2); research
+  state transitions moved from the window into services (M3); and the low findings (error messages show review
+  codes only, `label_file_meta` behaviour restored, warning kept on refused labels, and others).
+- Tests: web API, research workflow and desktop/web equivalence, frontend components (vitest), browser end-to-end
+  (Playwright, real server), launcher self-test, performance up to 10 000 patients.
+
 ## 1.9.0 — product functionality and end-to-end delivery
 No new algorithm, estimator or methodology change. Found by running the whole workflow through the real window on a
 synthetic demonstration project (`demo/e2e_workflow.py`, report in `docs/audit/E2E_TEST_REPORT_1.9.md`).
