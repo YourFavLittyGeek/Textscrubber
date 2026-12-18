@@ -1,0 +1,5 @@
+Accio 1.8.7 tree: rc
+Weighted Sensitivity: 46.6%  (39.6%–63.6%)
+Weighted Specificity: 100.0%  (100.0%–100.0%)
+Kappa, perfect agreement, n=20: 1.000 (95 % CI 1.000–1.000)
+Kappa, reviewer 2 always positive: 0.000 (95 % CI 0.000–0.000)

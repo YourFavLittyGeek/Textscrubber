@@ -962,6 +962,7 @@ def sampling_weighted(results, matched, unit, strata=None, reps=1000, seed=2026,
     ops = {"strict": lambda c: c == "Likely", "lenient": lambda c: c != "Unlikely"}
     rng = random.Random(seed)
     boots = {o: [] for o in ops}
+    status = {}
     for _ in range(reps):
         rows = []
         for c in RANK:
@@ -976,7 +977,9 @@ def sampling_weighted(results, matched, unit, strata=None, reps=1000, seed=2026,
             lo = vals[int(0.025 * (len(vals) - 1))] if vals else float("nan")
             hi = vals[int(0.975 * (len(vals) - 1))] if vals else float("nan")
             est[k] = (est[k], lo, hi)
+            status.setdefault(o, {})[k] = weighted_interval_status(vals, reps)
         info[o + "_w"] = est
+        info[o + "_w_status"] = status[o]
     if method == NONRESPONSE_ADJUSTED and any(missing.values()):
         dw = {c: N[c] / sampled[c] for c in RANK if sampled[c]}
         for name, fill in (("missing all negative", False), ("missing all positive", True)):
@@ -1094,6 +1097,38 @@ def _kappa_cat(pairs, cats):
     return (po - pe) / (1 - pe) if pe < 1 else float("nan")
 
 
+def kappa_interval_status(pairs, cats, est, reps=1000, seed=2026) -> str:
+    """1.8.8 F4 (reporting only; the estimator is unchanged): "" when the bootstrap interval of kappa describes
+    the uncertainty, else "Not estimable: <reason>". Distinguishes too little information, an undefined kappa,
+    and a degenerate bootstrap (every resample identical, so a zero-width interval)."""
+    if len(pairs) < 2:
+        return "Not estimable: fewer than 2 units rated by both reviewers"
+    if est != est:
+        return "Not estimable: kappa is undefined (all answers fall in one category, so chance agreement is 1)"
+    rng = random.Random(seed)
+    vals = [v for v in (_kappa_cat([rng.choice(pairs) for _ in pairs], cats) for _ in range(reps)) if v == v]
+    if len(vals) < reps * 0.9:
+        return ("Not estimable: kappa is undefined in more than 10 % of bootstrap resamples (one category "
+                "dominates; too little information)")
+    if min(vals) == max(vals):
+        return (f"Not estimable: degenerate bootstrap - every resample gave {vals[0]:.3f} (for example complete agreement, or one "
+                "reviewer always giving the same answer); a zero-width interval does not express the uncertainty")
+    return ""
+
+
+def weighted_interval_status(vals, reps) -> str:
+    """Same safeguard for a stratified-bootstrap interval of a weighted proportion (vals = the defined
+    resample values). A non-zero-width interval touching 0 % or 100 % is a legitimate boundary result."""
+    if not vals:
+        return "Not estimable: undefined in every resample (no labelled units in the denominator)"
+    if len(vals) < reps * 0.9:
+        return "Not estimable: undefined in more than 10 % of resamples (too few labelled units in the denominator)"
+    if min(vals) == max(vals):
+        return (f"Not estimable: degenerate bootstrap - every resample gave {vals[0]:.1%} (every labelled unit in "
+                "the denominator has the same result); a zero-width interval does not express the uncertainty")
+    return ""
+
+
 def _boot_ci(pairs, cats, reps=1000, seed=2026):
     if len(pairs) < 2:
         return (float("nan"), float("nan"))
@@ -1184,6 +1219,8 @@ def rater_agreement(states1, states2, units):
         notes.append("Bias index > 0.2: the reviewers' rates of positive answers differ markedly.")
     if n3 and n3 < 30:
         notes.append(f"Only {n3} units answered by both reviewers: confidence intervals are wide.")
+    out["interval status"] = {"3-category kappa": kappa_interval_status(p3, cat3, out["3-category kappa"][0]),
+                              "binary kappa": kappa_interval_status(p2, cat3[:2], out["binary kappa"][0])}
     out["notes"] = notes
     return out
 

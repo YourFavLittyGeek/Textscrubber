@@ -412,9 +412,14 @@ def export(results, profile, path, include_text=True, run_info: dict | None = No
     return path
 
 
-def _fmt_ci(t):
+def _fmt_ci(t, status=""):
+    """Estimate with its 95 % CI; when the interval is not estimable (1.8.8 F4) the reason replaces it."""
     v, lo, hi = t
-    return "—" if v != v else (f"{v:.3f}" + ("" if lo != lo else f" (95 % CI {lo:.3f}–{hi:.3f})"))
+    if v != v:
+        return "—" + (f" ({status})" if status else "")
+    if status:
+        return f"{v:.3f} (95 % CI {status[0].lower() + status[1:]})"
+    return f"{v:.3f}" + ("" if lo != lo else f" (95 % CI {lo:.3f}–{hi:.3f})")
 
 
 def _agreement_sheet(ws, ag):
@@ -443,14 +448,16 @@ def _agreement_sheet(ws, ag):
     _append(ws, [])
     _append(ws, ["3-category agreement (positive / negative / indeterminate)", f"n = {ag['3-category n']}"])
     _append(ws, ["  Raw agreement", _fmt_ci(ag["3-category raw agreement"])])
-    _append(ws, ["  Cohen's kappa (unweighted; bootstrap CI)", _fmt_ci(ag["3-category kappa"])])
+    st_ = ag.get("interval status", {})
+    _append(ws, ["  Cohen's kappa (unweighted; bootstrap CI)", _fmt_ci(ag["3-category kappa"],
+                                                                         st_.get("3-category kappa", ""))])
     _append(ws, ["Binary agreement (both said positive or negative)", f"n = {ag['binary n (both positive or negative)']}"])
     _append(ws, ["  Excluded: indeterminate (either reviewer)",
                  ag["excluded from binary kappa"]["indeterminate (either reviewer)"]])
     _append(ws, ["  Excluded: missing or invalid (either reviewer)",
                  ag["excluded from binary kappa"]["missing or invalid (either reviewer)"]])
     _append(ws, ["  Raw agreement", _fmt_ci(ag["binary raw agreement"])])
-    _append(ws, ["  Cohen's kappa (bootstrap CI)", _fmt_ci(ag["binary kappa"])])
+    _append(ws, ["  Cohen's kappa (bootstrap CI)", _fmt_ci(ag["binary kappa"], st_.get("binary kappa", ""))])
     for k in ("positive agreement", "negative agreement", "prevalence index", "bias index"):
         v = ag[k]
         _append(ws, ["  " + k[0].upper() + k[1:], "—" if v != v else round(v, 3)])
@@ -543,9 +550,13 @@ def norm_review(v):
     return norm_id(v)
 
 
-def _pct(t):
+def _pct(t, status=""):
     p, lo, hi = t
-    return "—" if p != p else f"{p:.1%}  ({lo:.1%}–{hi:.1%})"
+    if p != p:
+        return "—" + (f" ({status})" if status else "")
+    if status:                                 # 1.8.8 F4: the reason replaces a meaningless interval
+        return f"{p:.1%}  (95 % CI {status[0].lower() + status[1:]})"
+    return f"{p:.1%}  ({lo:.1%}–{hi:.1%})"
 
 
 def export_validation(val, profile, path):
@@ -582,8 +593,9 @@ def export_validation(val, profile, path):
         _append(ws, ["Corrected for sampling", "Likely = positive", "Likely or Possible = positive"])
         for c in ws[ws._current_row]:
             c.fill, c.font = HEAD_FILL, HEAD_FONT
+        ss, ls = val.get("strict_w_status", {}), val.get("lenient_w_status", {})
         for k in ("Sensitivity", "Specificity", "PPV", "NPV", "Accuracy"):
-            _append(ws, [k, _pct(sw[k]), _pct(lw[k])])
+            _append(ws, [k, _pct(sw[k], ss.get(k, "")), _pct(lw[k], ls.get(k, ""))])
         for k in ("F1", "Kappa"):
             _append(ws, [k if k == "F1" else "Cohen's kappa", f"{sw[k]:.3f}", f"{lw[k]:.3f}"])
         for k in ("TP", "FP", "FN", "TN", "N"):

@@ -2185,6 +2185,7 @@ class AccioApp(ctk.CTk):
         op = "strict" if self.val_mode.get().startswith("Likely =") else "lenient"
         weighted = bool(self.val_w.get()) and (op + "_w") in self.val
         m = self.val[op + "_w" if weighted else op]
+        status = self.val.get(op + "_w_status", {}) if weighted else {}
         for k, (n, ci) in self.val_tiles.items():
             if k == "Kappa":
                 n.configure(text="—" if m[k] != m[k] else f"{m[k]:.2f}")
@@ -2192,7 +2193,8 @@ class AccioApp(ctk.CTk):
             else:
                 p, lo, hi = m[k]
                 n.configure(text="—" if p != p else f"{p:.0%}")
-                ci.configure(text="" if p != p else f"95% CI {lo:.0%}–{hi:.0%}")
+                ci.configure(text="" if p != p else ("95% CI not estimable" if status.get(k) else
+                                                       f"95% CI {lo:.0%}–{hi:.0%}"))
         for k, cell in self.cm_cells.items():
             cell.configure(text=f"{k}\n{m[k]:,.0f}" if weighted else f"{k}\n{m[k]}")
         self.val_note.configure(text=f"{self.val['matched']} of {self.val['labels']} labelled reports matched by "
@@ -2229,7 +2231,8 @@ class AccioApp(ctk.CTk):
         return (f"\nInter-rater ({ir['units']} units): {ir['3-category n']} answered by both · 3-category κ = "
                 f"{f(k3)} · binary κ = {f(k2)} (n = {ir['binary n (both positive or negative)']}) · missing "
                 f"R1 {ir['Missing labels (reviewer 1)']}, R2 {ir['Missing labels (reviewer 2)']} · "
-                f"{len(ir['disagreements'])} for adjudication")
+                f"{len(ir['disagreements'])} for adjudication"
+                + "".join(f"\n{n} CI: {st}" for n, st in ir.get("interval status", {}).items() if st))
 
     def load_second_rater(self):
         p = filedialog.askopenfilename(title="Second reviewer's labels", filetypes=[("Spreadsheets", "*.xlsx *.csv")])
