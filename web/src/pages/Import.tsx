@@ -15,6 +15,7 @@ export interface InputState extends UploadInput {
   upload_id: string;
   name: string;
   mapping: Record<string, string>;
+  skipped?: string[];
   sheet?: string;
   sheets?: string[];
   header?: string[];
@@ -59,7 +60,8 @@ export default function ImportPage({ project, refresh, go }: PageProps) {
       const news: InputState[] = [];
       for (const i of up.inputs) {
         if (i.kind === "project") continue;
-        const s: InputState = { ...i, upload_id: up.upload_id, name: i.label, mapping: {}, patient_folders: i.kind === "folder" };
+        const skipped = (up.skipped || []).filter((f: string) => f.split("/")[0] === i.label);
+        const s: InputState = { ...i, upload_id: up.upload_id, name: i.label, mapping: {}, patient_folders: i.kind === "folder", skipped };
         if (i.kind === "table") {
           const pv = await get(`/api/uploads/${up.upload_id}/preview`, { input_id: i.input_id });
           Object.assign(s, { sheets: pv.sheets, sheet: pv.sheet, header: pv.header, rows: pv.rows, mapping: pv.guess, warnings: pv.warnings });
@@ -116,7 +118,7 @@ export default function ImportPage({ project, refresh, go }: PageProps) {
         <div className="row">
           <label className="button ghost">
             Add files…
-            <input ref={files} type="file" multiple hidden accept=".xlsx,.xlsm,.csv,.tsv,.txt,.rtf,.docx,.pdf" onChange={(e) => add(e.target.files)} />
+            <input ref={files} type="file" multiple hidden accept=".xlsx,.xlsm,.csv,.txt,.rtf,.docx,.pdf" onChange={(e) => add(e.target.files)} />
           </label>
           <label className="button ghost">
             Add a folder…
@@ -141,6 +143,12 @@ export default function ImportPage({ project, refresh, go }: PageProps) {
                 <input type="checkbox" checked={s.patient_folders} onChange={(e) => update(idx, { patient_folders: e.target.checked })} />
                 One subfolder per patient (the subfolder name is the MRN)
               </label>
+            )}
+            {s.skipped && s.skipped.length > 0 && (
+              <Note kind="warn">
+                {s.skipped.length} file(s) of an unsupported type will be listed as "Unsupported" in the extraction report and not read
+                (e.g. {s.skipped.slice(0, 3).join(", ")}).
+              </Note>
             )}
             {s.kind === "table" && (
               <>

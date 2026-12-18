@@ -60,6 +60,7 @@ export interface UploadResult {
   upload_id: string;
   bytes: number;
   inputs: UploadInput[];
+  skipped?: string[];
 }
 
 /** Files from <input type=file multiple> or a folder picker (webkitRelativePath keeps the folder structure). */
@@ -85,6 +86,7 @@ export async function startSession(hash: string): Promise<any> {
       body: JSON.stringify({ token: m[1] }),
     });
     history.replaceState(null, "", location.pathname + "#/projects"); // the token never stays in the address bar
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
     const b = await handle<{ csrf: string }>(r);
     setCsrf(b.csrf);
   }

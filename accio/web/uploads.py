@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from .storage import uploads_dir
 
-TABLE_EXT = {".xlsx", ".xlsm", ".csv", ".tsv"}
+TABLE_EXT = {".xlsx", ".xlsm", ".csv"}           # the same types the engine reads
 DOC_EXT = {".txt", ".rtf", ".docx", ".pdf", ".text"}
 PROJECT_EXT = {".accio"}
 ALL_EXT = TABLE_EXT | DOC_EXT | PROJECT_EXT
@@ -69,12 +69,13 @@ class Upload:
     def __init__(self, uid: str, root: Path):
         self.id, self.root = uid, root
         self.files = []          # relative PurePosixPath
+        self.skipped = []        # unsupported files inside folders (listed as Unsupported, content not kept)
 
     def inputs(self):
         """Group files into inputs: each top-level folder is one folder input; each spreadsheet given directly is
         one table input; loose documents together form one folder input; .accio files are projects."""
         groups, out = {}, []
-        for rel in self.files:
+        for rel in self.files + [PurePosixPath(x) for x in self.skipped]:
             ext = rel.suffix.lower()
             if len(rel.parts) > 1:
                 groups.setdefault(rel.parts[0], []).append(rel)
@@ -131,7 +132,17 @@ class Uploads:
         rel = safe_relpath(relpath or upload_file.filename or "")
         ext = rel.suffix.lower()
         if ext not in ALL_EXT:
-            raise UploadError(f"Files of type {ext or '(none)'} are not accepted.")
+            if len(rel.parts) == 1:
+                raise UploadError(f"Files of type {ext or '(none)'} are not accepted.")
+            # Inside a report folder: like the desktop app, the file is listed as "Unsupported" in the extraction
+            # report. Only an empty placeholder with its name is stored; its content is never read or kept.
+            dest = u.root / rel
+            if u.root not in dest.parents:
+                raise UploadError("Invalid path.")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.touch()
+            u.skipped.append(str(rel))
+            return 0
         if len(rel.parts) == 1 and ext in DOC_EXT:
             rel = PurePosixPath("_documents") / rel
             # a loose document; inputs() groups it into the "Documents" folder input
@@ -163,8 +174,7 @@ class Uploads:
             tmp.unlink(missing_ok=True)
             raise UploadError("Two files with the same name and folder in one upload.")
         tmp.replace(dest)
-        stored = rel if rel.parts[0] != "_documents" else PurePosixPath(rel.name)
-        u.files.append(stored if rel.parts[0] != "_documents" else PurePosixPath(rel.name))
+        u.files.append(rel if rel.parts[0] != "_documents" else PurePosixPath(rel.name))
         return size
 
     def cleanup(self, max_age_hours=24):

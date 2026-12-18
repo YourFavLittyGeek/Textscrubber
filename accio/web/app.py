@@ -256,7 +256,7 @@ def create_app(port_ref=lambda: 8765, data_check=True) -> FastAPI:
             shutil.rmtree(u.root, ignore_errors=True)
             uploads.items.pop(u.id, None)
             raise
-        return {"upload_id": u.id, "bytes": total, "inputs": u.inputs()}
+        return {"upload_id": u.id, "bytes": total, "inputs": u.inputs(), "skipped": u.skipped}
 
     @app.get("/api/uploads/{uid}/preview")
     def preview(uid: str, input_id: str, sheet: Optional[str] = None, header_row: Optional[int] = None):
