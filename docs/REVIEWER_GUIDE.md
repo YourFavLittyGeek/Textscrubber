@@ -6,7 +6,7 @@ None of this is a clinical validation. Software tests show that the steps behave
 
 ## 1. Creating a review sample (study team)
 
-1. Run the analysis, then press **Review sample…**.
+1. Run the analysis (Import & Process), then open **Research & Validation** and press **Create review sample…**.
 2. **Privacy summary.** Accio shows:
    - how many reports the reviewers will see;
    - whether rule-based redaction is on (on by default; Run options → "Redact report text in reviewer workbooks");

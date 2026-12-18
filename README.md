@@ -1,4 +1,4 @@
-# Accio v1.8.8
+# Accio v1.9.0
 
 <img src="assets/accio_256.png" width="96" alt="Accio icon">
 
@@ -11,7 +11,7 @@ Accio searches thousands of radiology reports (or any free text) for the finding
 ## Install on Windows 11
 
 ### Recommended: one-file installer (nothing else to install)
-Run **`Accio-Setup-1.8.8.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-1.8.8-research-integrity` → *Accio-Windows* artifact). Artifacts expire after 90 days.
+Run **`Accio-Setup-1.9.0.exe`**. There is no published release yet: the installer is built by GitHub Actions for every push to the development branch (*Actions* tab → *Build Windows installer* → the latest run for `claude/accio-1.9-functional` → *Accio-Windows* artifact). Artifacts expire after 90 days.
 - Python and all components are **built in**, so you don't need to install Python.
 - It needs no administrator rights, and adds Desktop and Start Menu shortcuts plus an uninstaller.
 - Windows may say "Windows protected your PC" (the file is not code-signed yet). Click *More info → Run anyway*.
@@ -28,6 +28,16 @@ Run **`Accio-Setup-1.8.8.exe`**. There is no published release yet: the installe
 **Updating:** download the new version and run `Install_Accio.bat` again. Your profiles and settings in `Documents\Accio` are kept.
 **Uninstalling:** Start Menu → *Uninstall Accio*.
 **Portable use** (no install): double-click `Accio.bat` in the unzipped folder.
+
+## What's new in v1.9.0 (working end to end)
+* **Organised around a study.** The window now follows the workflow: **Projects** → **Import & Process** → **Explore Cohort** → **Research & Validation** → **Export & Reports**, with **Test a profile** as a tool.
+* **Real projects.** New project, Open, Save (to the same file) and Save as. A project keeps the results, the run details (including the duplicate policy used by the research analyses) and the run summary; reopening it gives the same analyses.
+* **You see what happened.** After every run: how many rows or documents were read, how many were analysed, how many patients, what failed (and why), and what needs a person to check (no MRN, unreadable or missing dates, possible duplicates, Possible reports).
+* **Folders of documents grouped by patient.** If your folder has one subfolder per patient (named by MRN), Accio asks and then groups the documents by patient; a file name that starts with a year-first date (2023-05-01 …) gives the report date. Before 1.9 documents in a folder had no patient and no date, so patient results and timelines were empty.
+* **Fixed:** a disk or permission failure while a review sample was being written escaped as an unexplained error; it is now undone and explained. Buttons on the validation page that did not fit (adjudication, reference standard, learning) are visible again.
+* **Synthetic demonstration project** (`demo/Accio demo project`, 160 invented patients, ~470 reports in Excel, CSV, Word, RTF, PDF and text, with deliberate problems) and an end-to-end test that drives the real window through the whole workflow (`demo/e2e_workflow.py`). The installed program's `--self-test` now runs the demo end to end.
+
+See `docs/USER_GUIDE.md` for step-by-step instructions.
 
 ## What's new in v1.8.8 (research integrity corrective release)
 * **Labels stay on their patient.** Every review row carries a row check code. A workbook where only the Review ID column was sorted, or IDs were moved, is refused; sorting whole rows is fine. Review packages made before 1.8.8 must be exported again.
@@ -144,7 +154,7 @@ Run **`Accio-Setup-1.8.8.exe`**. There is no published release yet: the installe
 
 ## What's new in v1.3
 - **Projects & autosave** — *Save project / Open project* (`.accio` files); the last session is restored automatically when Accio starts.
-- **Learned weights** — on the Validate page, fit concept weights from the expert labels (logistic regression) and save them as a new “(learned)” profile.
+- **Learned weights** — on the Research & Validation page, fit concept weights from the expert labels (logistic regression) and save them as a new “(learned)” profile.
 - **Inter-rater agreement** — load a second reviewer's labels to get κ between reviewers and against Accio (new sheet in the validation report).
 - **Typo tolerance** — misspellings such as “microhemmorhages” are matched and flagged *typo-matched* (switch in the profile editor).
 - **Change over time** — new / increased / decreased / stable / resolved is recorded per finding and exported.
@@ -152,7 +162,7 @@ Run **`Accio-Setup-1.8.8.exe`**. There is no published release yet: the installe
 - MRN stays in every export, as before.
 
 ## What's new in v1.2
-- **Validate page**: blinded review sample → expert labels → sensitivity, specificity, PPV, NPV (Wilson 95 % CI), Cohen's κ, confusion matrix, score cut-off table and a list of disagreements
+- **Research & Validation page**: blinded review sample → expert labels → sensitivity, specificity, PPV, NPV (Wilson 95 % CI), Cohen's κ, confusion matrix, score cut-off table and a list of disagreements
 - **Patients sheet**: one row per MRN with the highest classification and the first Likely date and accession
 - **Run info sheet**: SHA-256 hashes of the input file and the profile, the column mapping, the version and the weights, for reproducibility
 - Smarter context:

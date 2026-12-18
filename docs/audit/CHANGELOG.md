@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.9.0 — product functionality and end-to-end delivery
+No new algorithm, estimator or methodology change. Found by running the whole workflow through the real window on a
+synthetic demonstration project (`demo/e2e_workflow.py`, report in `docs/audit/E2E_TEST_REPORT_1.9.md`).
+- Folder input: optional patient folders (one subfolder per patient = MRN, asked when the folder has subfolders)
+  and the report date from a year-first date at the start of the file name; ambiguous names are never guessed.
+  Run info states where patient and date came from. CLI: `--patient-folders`.
+- Run summary on screen (read / failed / analysed / patients / to check) and saved in the project.
+- Projects: New, Save (in place), Save as; the run details (duplicate policy) and summary are saved and restored;
+  a warning when the active profile differs from the project's.
+- GUI organised as Projects, Import & Process, Explore Cohort, Research & Validation, Export & Reports, Test a
+  profile. Explore shows the source file/row. Clearer κ label (Accio vs reference).
+- Fixed: OSError while the export journal was written escaped un-handled (now rolled back and reported);
+  validation buttons clipped off-screen; page title pushed down on pages without header buttons; icons broken
+  when a second window was created in the same process.
+- Self-test: the bundled demo project end to end (import, analysis, export, project round trip). Windows CI runs
+  the end-to-end GUI workflow.
+
 ## 1.8.8 — research integrity corrective release (not released; 2026-12-18)
 Report: docs/audit/RESEARCH_INTEGRITY_1.8.8.md (evidence: docs/audit/evidence_1.8.8). Fixes F1–F14 of the independent 1.8.7 audit.
 * **F1.** Row check code per review row and reviewer copy; Review ID and code must match on every row (`_check_row_integrity`). Pre-1.8.8 coded packages are refused (re-export).

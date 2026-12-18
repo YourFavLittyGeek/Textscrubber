@@ -1,0 +1,361 @@
+[
+ {
+  "workflow": "Startup",
+  "test": "start the application with no settings",
+  "expected": "main window, no error dialogs",
+  "actual": "window 'Accio', pages ['Projects', 'Import & Process', 'Explore Cohort', 'Research & Validation', 'Export & Reports', 'Test a profile']",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "choose the aneurysm example profile",
+  "expected": "profile active",
+  "actual": "active profile: Intracranial aneurysm (example)",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "open reports_main.xlsx; column mapper guesses the columns",
+  "expected": "MRN=Patient MRN, Report text=Report text, Accession=Accession No, Report date=Exam date",
+  "actual": {
+   "MRN": "Patient MRN",
+   "Report text": "Report text",
+   "Accession": "Accession No",
+   "Report date": "Exam date",
+   "Exam": "Exam"
+  },
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "run summary on screen",
+  "expected": "reports read, analysed, patients, failed and what to check",
+  "actual": "READ          302  rows / documents in the input /                 1  empty report text (skipped) / ANALYSED      301  reports \u00b7 100 patients \u00b7 Likely 92 \u00b7 Possible 30 \u00b7 Unlikely 179 / CHECK      1 report(s) without an MRN: not grouped with any patient /            1 report(s) with a date that could not be read: left out of timelines /            1 confirmed duplicate(s): kept in Results, counted ",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "run analysis on the spreadsheet (302 rows)",
+  "expected": "finishes; blank row counted as empty; results listed and Excel written",
+  "actual": "finished=True in 18.9s; 301 results; excel exists=True; status='Done \u2014 301 reports in 17.8 s \u00b7 Excel results saved to /tmp/claude-0/s/999575072757/scratchpad/e2e/results main.xlsx. Rea'",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "classification against expected findings (spreadsheet)",
+  "expected": "every unambiguous positive Likely, negatives Unlikely, uncertain Possible",
+  "actual": "297 correct, 0 differ; first: []",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "duplicate row and missing MRN are flagged",
+  "expected": "the exact duplicate row is marked; the report without MRN is kept, ungrouped",
+  "actual": "duplicate-check marks: Counter({'Identical text in a different patient (template?; not removed): row 36': 5, 'Identical text in a different patient (template?; not removed): row 30': 5, 'Identical text in a different patient (template?; not removed): row 10': 4, 'Identical text in a different patient (template?; not removed): row 32': 4, 'Identical text in a different patient (template?; not removed): row 76': 4, 'Identical text in a different patient (template?; not removed): row 152': 4, 'Identical text in a different patient (template?; not removed): row 9': 3, 'Identical text in a different patient (template?; not removed): row 26': 3, 'Identical text in a different patient (template?; not removed): row 67': 3, 'Identical text in a different patient (template?; not removed): row 51': 3, 'Identical text in a different patient (template?; not removed): row 71': 3, 'Identical text in a different patient (template?; not removed): row 29': 3, 'Identical text in a different patient (template?; not removed): row 7': 3, 'Identical text in a different patient (template?; not removed): row 68': 3, 'Identical text in a different patient (template?; not removed): row 160': 3, 'Identical text in a different patient (template?; not removed): row 11': 2, 'Identical text in a different patient (template?; not removed): row 24': 2, 'Identical text in a different patient (template?; not removed): row 19': 2, 'Identical text in a different patient (template?; not removed): row 79': 2, 'Identical text in a different patient (template?; not removed): row 12': 2, 'Identical text in a different patient (template?; not removed): row 22': 2, 'Identical text in a different patient (template?; not removed): row 65': 2, 'Identical text in a different patient (template?; not removed): row 117': 2, 'Identical text in a different patient (template?; not removed): row 88': 2, 'Identical text in a different patient (template?; not removed): row 163': 2, 'Identical text in a different patient (template?; not removed): row 18': 2, 'Identical text in a different patient (template?; not removed): row 38': 2, 'Identical text in a different patient (template?; not removed): row 78': 2, 'Identical text in a different patient (template?; not removed): row 230': 2, 'Identical text in a different patient (template?; not removed): row 16': 1, 'Identical text in a different patient (template?; not removed): row 60': 1, 'Identical text in a different patient (template?; not removed): row 80': 1, 'Identical text in a different patient (template?; not removed): row 23': 1, 'Identical text in a different patient (template?; not removed): row 49': 1, 'Identical text in a different patient (template?; not removed): row 15': 1, 'Identical text in a different patient (template?; not removed): row 103': 1, 'Identical text in a different patient (template?; not removed): row 89': 1, 'Identical text in a different patient (template?; not removed): row 122': 1, 'Identical text in a different patient (template?; not removed): row 39': 1, 'Identical text in a different patient (template?; not removed): row 56': 1, 'Identical text in a different patient (template?; not removed): row 111': 1, 'Identical text in a different patient (template?; not removed): row 75': 1, 'Identical text in a different patient (template?; not removed): row 171': 1, 'Identical text in a different patient (template?; not removed): row 45': 1, 'Identical text in a different patient (template?; not removed): row 98': 1, 'Identical text in a different patient (template?; not removed): row 149': 1, 'Identical text in a different patient (template?; not removed): row 191': 1, 'Identical text in a different patient (template?; not removed): row 168': 1, 'Same text as another report of this patient on a different date (kept: follow-up): row 207': 1, 'Identical text in a different patient (template?; not removed): row 25': 1, 'Identical text in a different patient (template?; not removed): row 58': 1, 'Identical text in a different patient (template?; not removed): row 40': 1, 'Identical text in a different patient (template?; not removed): row 55': 1, 'Same text as another report of this patient on a different date (kept: follow-up): row 242': 1, 'Identical text in a different patient (template?; not removed): row 146': 1, 'Identical text in a different patient (template?; not removed): row 35': 1, 'Identical text in a different patient (template?; not removed): row 247': 1, 'Identical text in a different patient (template?; not removed): row 159': 1, 'Identical text in a different patient (template?; not removed): row 256': 1, 'Identical text in a different patient (template?; not removed): row 194': 1, 'Identical text in a different patient (template?; not removed): row 216': 1, 'Identical text in a different patient (template?; not removed): row 288': 1, 'Same text as another report of this patient on a different date (kept: follow-up): row 3': 1, 'Identical text, MRN missing (check; not removed): row 12': 1, 'Same text as another report of this patient, date missing (check): row 32': 1}); without MRN: ['A999001']",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "impossible date 31/02/2021",
+  "expected": "kept, date flagged unreadable",
+  "actual": "[('31/02/2021', 'invalid')]",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "aneurysm with invalid size 'a mm'",
+  "expected": "positive, size empty",
+  "actual": "[('Likely', {})]",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Explore Cohort",
+  "test": "search MRN D1005",
+  "expected": "only D1005 reports listed",
+  "actual": "2 rows: ['D1005', 'D1005']",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Explore Cohort",
+  "test": "filter Likely",
+  "expected": "only Likely rows",
+  "actual": "92 rows, classes Counter({'Likely': 92})",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Explore Cohort",
+  "test": "open a report (double-click)",
+  "expected": "report viewer window with highlighted text",
+  "actual": "1 new window(s): ['Accio v1.9 \u2013 D1001']",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Projects",
+  "test": "save project, clear, reopen",
+  "expected": "same results after reopening",
+  "actual": "saved=True; before=301, after reopen=301; tree rows=301",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Export & Reports",
+  "test": "Excel results workbook",
+  "expected": "results, patients/follow-up, not-analysed and run-info sheets; MRN kept",
+  "actual": "sheets: ['Summary', 'Study summary', 'Patients', 'Follow-up', 'Follow-up findings', 'Timeline', 'Results', 'Evidence', 'Measurement evidence', 'Exclusions', 'Run info', 'Profile used']",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Explore Cohort",
+  "test": "patient grouping (Patients sheet)",
+  "expected": "100 patients + 1 report without MRN kept apart",
+  "actual": "100 patients; other rows ['(no MRN) reports_main.xlsx row 300']",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Explore Cohort",
+  "test": "longitudinal size trend per aneurysm",
+  "expected": "10 growing = Increased, 14 stable = Stable",
+  "actual": "growing wrong: []; stable wrong: []",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "open reports_extra.csv",
+  "expected": "MRN, Report, Accession, Date guessed",
+  "actual": {
+   "MRN": "MRN",
+   "Report text": "Report",
+   "Accession": "Accession",
+   "Report date": "Date"
+  },
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "CSV dd/mm/yyyy dates read as day-first for the whole column",
+  "expected": "every date equals the expected ISO date",
+  "actual": "finished=True; 83 results; wrong dates: [] (0)",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "classification (CSV)",
+  "expected": "matches expected",
+  "actual": "83 correct, 0 differ; []",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "folder run summary lists the failed files",
+  "expected": "FAILED 4 with their reasons",
+  "actual": "READ           94  rows / documents in the input / FAILED          4  documents could not be read (listed in 'Not analysed'): /                 1    extraction failed (not analysed) /                 1    scanned PDF: OCR required (not analysed) /                 1    no text in file (not analysed) /                 1    unsupported format (not analysed) / ANALYSED       90  reports \u00b7 30 patients \u00b7 Likely 44 \u00b7 Possible 12 \u00b7 Unlikely 34 / CHECK      1 report(s) without an MRN: not grouped with an",
+  "status": "Working",
+  "messages": [
+   [
+    "askyesno",
+    "Accio v1.9 This folder has 30 subfolder(s), e.g. \u201cD1150\u201d.\n\nIs each subfolder ONE PATIENT, named by the patient's MRN?\n\nYes: reports are grouped by patient (folder name = MRN) for patient-level results and timelines.\nNo: every document is analysed on its own, without a patient."
+   ]
+  ]
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "folder: documents in .txt/.docx/.rtf/.pdf + 4 broken files",
+  "expected": "all readable formats analysed; corrupt, scanned, empty, unsupported listed as not analysed",
+  "actual": "finished=True; 90 analysed; not-analysed sheet ['Not analysed']: [('D1160/2023-05-01 CTA head corrupt.pdf', 'extraction failed (not analysed)'), ('D1160/2023-06-01 CTA head scanned.pdf', 'scanned PDF: OCR required (not analysed)'), ('D1160/2023-07-01 empty.txt', 'no text in file (not analysed)'), ('D1160/2023-08-01 old format.doc', 'unsupported format (not analysed)')]",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "folder: patient and date for each document (one subfolder per patient, date in file name)",
+  "expected": "MRN = patient folder, date from file name, so reports group into patients and timelines",
+  "actual": "89 of 90 have an MRN; 88 have a date",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Import & Process",
+  "test": "classification (documents)",
+  "expected": "matches expected",
+  "actual": "89 correct, 0 differ; []",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "create a review sample for two named reviewers",
+  "expected": "privacy review lists flagged passages, refuses undecided ones; one workbook per reviewer; key in keys folder",
+  "actual": "privacy passages=48, refusal='48 passage(s) still need a decision (Edit needs the replacement, Keep '; workbooks=['Accio review sample - Dr A.xlsx', 'Accio review sample - Dr B.xlsx']; keys=['Accio review sample - Accio key (do not share).xlsx']; leftovers beside workbooks=[]",
+  "status": "Working",
+  "messages": [
+   [
+    "askyesno",
+    "Accio v1.9 Privacy review before creating the reviewer workbook\n\nReports shown to the reviewer: 300\nRule-based redaction of names, IDs, contacts, addresses, dates of birth: ON\nReport dates: shown (not shifted)\nPossible identifiers still flagged by the automated check: 48 possible name\n\nAutomated checks are imperfect. Next you decide, passage by passage, what happens to every flagged text (redact, edit, or keep with a reason); your decisions are recorded in the key file. The workbook is pseudonymised, not certified de-identified.\n\nContinue?"
+   ],
+   [
+    "showinfo",
+    "Accio v1.9 Review sample of 101 patients (all their eligible reports grouped for one patient-level label) saved.\n\nAccio's own answers (the key file) were saved separately to\n\u201c/tmp/claude-0/s/999575072757/scratchpad/e2e/keys/Accio review sample - Accio key (do not share).xlsx\u201d \u2014 keep that file away from the reviewer.\n\nOne workbook per reviewer:\n\u2022 Accio review sample - Dr A.xlsx\n\u2022 Accio review sample - Dr B.xlsx\n\nThe reviewer sees review codes (RV-0001\u2026), not MRNs; the key file holds the crosswalk. The 'Protocol' sheet says how to decide each patient's label (1 / 0 / I).\n\nGive it to the expert r"
+   ],
+   [
+    "open",
+    "/tmp/claude-0/s/999575072757/scratchpad/e2e/review"
+   ]
+  ]
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "load reviewer 1 labels with the key file",
+  "expected": "labels verified; sensitivity/specificity shown; reference = reviewer 1 (single)",
+  "actual": "loaded=True; reference={'Reference standard': 'Reviewer 1 labels (single reviewer; no second review)'}; errors=[]",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "load the SAME workbook as second reviewer",
+  "expected": "refused",
+  "actual": "[('showerror', \"Accio v1.9 The second reviewer's labels were NOT compared; nothing was changed.\\n\\nThe same file was chosen for both reviewers (identical contents). A second review must be a different reviewer's own workbook; agreement would otherwise be counted as perfect.\")]",
+  "status": "Working",
+  "messages": [
+   [
+    "showerror",
+    "Accio v1.9 The second reviewer's labels were NOT compared; nothing was changed.\n\nThe same file was chosen for both reviewers (identical contents). A second review must be a different reviewer's own workbook; agreement would otherwise be counted as perfect."
+   ]
+  ]
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "load reviewer 2 (4 deliberate disagreements)",
+  "expected": "agreement and kappa shown; 4 disagreements; reference NOT chosen yet",
+  "actual": "disagreements=4; kappa=None; reference={'Reference standard': 'NOT CHOSEN - choose it (Reference standard\u2026) before saving the validation report'}",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "save validation before choosing a reference",
+  "expected": "refused, nothing written",
+  "actual": "file written=False; msg=[('showerror', 'Accio v1.9 The validation report was NOT saved.\\n\\nTwo reviewers are loaded: choose the reference standard first (Reference standard\u2026): reviewer 1, reviewer 2, agreed labels only, or the adjudicated reference.')]",
+  "status": "Working",
+  "messages": [
+   [
+    "showerror",
+    "Accio v1.9 The validation report was NOT saved.\n\nTwo reviewers are loaded: choose the reference standard first (Reference standard\u2026): reviewer 1, reviewer 2, agreed labels only, or the adjudicated reference."
+   ]
+  ]
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "adjudication workbook out and back",
+  "expected": "4 units listed; import verified",
+  "actual": "rows=4; adjudication imported=True; msg=[('showinfo', \"Accio v1.9 Adjudication 20261218-4DF82D09 imported and verified: 4 unit(s) decided, 0 left unresolved (not counted as negative).\\n\\nChoose \u201cAdjudicated reference\u201d under Reference standard to validate against it. The reviewers' original labels are kept.\")]",
+  "status": "Working",
+  "messages": [
+   [
+    "showinfo",
+    "Accio v1.9 4 units listed for adjudication. Nothing was decided automatically."
+   ],
+   [
+    "open",
+    "/tmp/claude-0/s/999575072757/scratchpad/e2e/review/Accio adjudication.xlsx"
+   ],
+   [
+    "showinfo",
+    "Accio v1.9 Adjudication 20261218-4DF82D09 imported and verified: 4 unit(s) decided, 0 left unresolved (not counted as negative).\n\nChoose \u201cAdjudicated reference\u201d under Reference standard to validate against it. The reviewers' original labels are kept."
+   ]
+  ]
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "choose the adjudicated reference",
+  "expected": "validation recomputed against adjudicated labels",
+  "actual": "reference=Adjudicated reference (agreed labels + adjudicated disagreements)",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Export & Reports",
+  "test": "save the validation report",
+  "expected": "workbook with metrics, reference standard, provenance",
+  "actual": "written=True; sheets=['Validation', 'Score cut-offs', 'Inter-rater', 'Reference standard', 'Disagreements']",
+  "status": "Working",
+  "messages": [
+   [
+    "open",
+    "/tmp/claude-0/s/999575072757/scratchpad/e2e/validation report.xlsx"
+   ]
+  ]
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "results text shown in the app",
+  "expected": "sensitivity, specificity, PPV, kappa, reference disclosed",
+  "actual": "Sensitivity=100% 95% CI 90%\u2013100%; Specificity=100% 95% CI 94%\u2013100%; PPV=100% 95% CI 90%\u2013100%; NPV=100% 95% CI 94%\u2013100%; Kappa=1.00 ",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Research & Validation",
+  "test": "learn weights from the adjudicated labels",
+  "expected": "new profile saved, original unchanged",
+  "actual": "profiles before=7, after=8; msg=['Accio v1.9 Saved a new profile \u201cIntracranial aneurysm (example) (learned)\u201d from 93 labelled reports (34 positive).\\n\\nAneurysm: +5 \u2192 +5\\nNamed location: +1 \u2192 +4.3\\n']",
+  "status": "Working",
+  "messages": [
+   [
+    "showinfo",
+    "Accio v1.9 Saved a new profile \u201cIntracranial aneurysm (example) (learned)\u201d from 93 labelled reports (34 positive).\n\nAneurysm: +5 \u2192 +5\nNamed location: +1 \u2192 +4.3\nMorphology: +1 \u2192 +3.3\nTreated: +1 \u2192 +1.7\nInfundibulum / mimic: -3 \u2192 -0.7\n\nLikely \u2265 11 \u00b7 Possible \u2265 11\n\nCross-validated by patient (5 folds): sensitivity 1.00, specificity 1.00.\n\nYour original profile is unchanged. Re-run the analysis with the new profile and validate it on a DIFFERENT labelled sample before reporting it."
+   ]
+  ]
+ },
+ {
+  "workflow": "Test a profile",
+  "test": "paste one report and analyse",
+  "expected": "classification pill and highlighted evidence",
+  "actual": "Likely \u00b7 7.5",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Projects",
+  "test": "close and start the application again (new process)",
+  "expected": "last session restored (results)",
+  "actual": "results after restart=301 (before 301)",
+  "status": "Working",
+  "messages": []
+ },
+ {
+  "workflow": "Export & Reports",
+  "test": "export interrupted half-way (simulated failure while publishing)",
+  "expected": "clear error; no key file left beside the reviewer files; recovery offered at start-up",
+  "actual": "msg=[('showerror', 'Accio v1.9 The review sample was NOT created (no file was written).\\n\\nReason: The export failed (OSError: simulated power loss); it was undone, nothing was published and existing files were not changed.\\n\\nCorrect what the reason describes (for a disk or permission problem: free space or choose another folder; for a sample problem: run the analysis again and check the duplicate policy in Run options), then press \u201cCreate review sample\u2026\u201d again.')]; incomplete transactions=0; files beside=[]",
+  "status": "Working",
+  "messages": [
+   [
+    "askyesno",
+    "Accio v1.9 Privacy review before creating the reviewer workbook\n\nReports shown to the reviewer: 300\nRule-based redaction of names, IDs, contacts, addresses, dates of birth: ON\nReport dates: shown (not shifted)\nPossible identifiers still flagged by the automated check: 48 possible name\n\nAutomated checks are imperfect. Next you decide, passage by passage, what happens to every flagged text (redact, edit, or keep with a reason); your decisions are recorded in the key file. The workbook is pseudonymised, not certified de-identified.\n\nContinue?"
+   ],
+   [
+    "showerror",
+    "Accio v1.9 The review sample was NOT created (no file was written).\n\nReason: The export failed (OSError: simulated power loss); it was undone, nothing was published and existing files were not changed.\n\nCorrect what the reason describes (for a disk or permission problem: free space or choose another folder; for a sample problem: run the analysis again and check the duplicate policy in Run options), then press \u201cCreate review sample\u2026\u201d again."
+   ]
+  ]
+ }
+]
