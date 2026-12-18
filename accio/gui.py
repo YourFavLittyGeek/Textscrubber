@@ -1,7 +1,6 @@
 """Accio desktop app — modern interface built with CustomTkinter."""
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import sys
@@ -18,11 +17,12 @@ import customtkinter as ctk
 
 from . import __version__
 from . import services
+from .appdirs import app_dir, data_dir, load_settings, profiles_dir, save_settings  # noqa: F401
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze
 from .pipeline import run_summary
 from .transact import key_location_warnings, list_incomplete, recover
 from .research import DESIGNS, collect_label_states, label_column_problem, parse_label, sha256_file
-from .project import AUTOSAVE_NAME, load_project, save_project
+from .project import AUTOSAVE_NAME, load_project, preserved_sections, save_project
 from .ingest import (col_letter, column_stats, detect_header_row, guess_mapping, mapping_warnings, preview_rows,
                      sheet_names, split_header)
 
@@ -87,14 +87,8 @@ def F(size=13, weight="normal"):
 
 
 # --------------------------------------------------------------------------- #
-# Paths & settings
+# Paths & settings (app_dir, data_dir, profiles_dir, load_settings, save_settings: accio/appdirs.py)
 # --------------------------------------------------------------------------- #
-def app_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
-
-
 def session_dir() -> Path:
     """Where the autosaved session (full report text + MRNs) lives. On Windows this is %LOCALAPPDATA%,
     which OneDrive does not sync — Documents often IS synced to the cloud."""
@@ -104,15 +98,6 @@ def session_dir() -> Path:
         d.mkdir(parents=True, exist_ok=True)
     except OSError:
         d = data_dir()
-    return d
-
-
-def data_dir() -> Path:
-    d = Path.home() / "Documents" / "Accio"
-    try:
-        d.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        d = app_dir()
     return d
 
 
@@ -149,31 +134,7 @@ def set_window_icon(win):
     win.after(300, _apply)
 
 
-def profiles_dir() -> Path:
-    d = data_dir() / "profiles"
-    d.mkdir(parents=True, exist_ok=True)
-    src = Path(getattr(sys, "_MEIPASS", app_dir())) / "profiles"
-    if src.exists() and src.resolve() != d.resolve():
-        for f in src.glob("*.json"):
-            if not (d / f.name).exists():
-                shutil.copy(f, d / f.name)
-    return d
 
-
-def load_settings() -> dict:
-    try:
-        return json.loads((data_dir() / "settings.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def save_settings(**kw):
-    s = load_settings()
-    s.update(kw)
-    try:
-        (data_dir() / "settings.json").write_text(json.dumps(s, indent=2), encoding="utf-8")
-    except OSError:
-        pass
 
 
 def open_path(path):
@@ -979,16 +940,10 @@ class LabelsDialog(ctk.CTkToplevel):
         self.rows = rows[1:]
         for m in (self.id_menu, self.lab_menu):
             m.configure(values=self.header or [""])
-        low = [h.lower() for h in self.header]
-        acc = next((h for h, l in zip(self.header, low) if "accession" in l), None)
-        mrn = next((h for h, l in zip(self.header, low) if "mrn" in l or "patient" in l), None)
-        lab = next((h for h, l in zip(self.header, low) if l.startswith("patient-level reference label")),
-                   next((h for h, l in zip(self.header, low) if not label_column_problem(h) and (
-                       "label" in l or "reference" in l or "truth" in l or "diagnosis" in l or "outcome" in l)),
-                        self.header[-1] if self.header else ""))
-        rid = next((h for h, l in zip(self.header, low) if l == "review id"), None)
-        self.key.set("Review ID" if rid else "MRN" if mrn else ("Accession" if acc else "MRN"))
-        self.id_col.set(rid or mrn or acc or (self.header[0] if self.header else ""))
+        guess = services.guess_label_columns(self.header)
+        lab = guess["label_col"]
+        self.key.set(guess["key"])
+        self.id_col.set(guess["id_col"])
         from .research import COPY_ID, MAPPING_DIGEST, REVIEWER, ROW_INTEGRITY
         self.meta = services.label_file_meta(self.path)     # Design ID etc. from Accio's "About" sheet
         self.design_id, self.mapping_digest = self.meta["Design ID"], self.meta[MAPPING_DIGEST]
@@ -2108,18 +2063,17 @@ class AccioApp(ctk.CTk):
             kp = filedialog.askopenfilename(title="Key file of this review sample (… Accio key (do not share).xlsx)",
                                             filetypes=[("Excel", "*.xlsx")]) or None
         try:
-            got = services.load_reviewer_labels(self.results, self._policy(), self.current_profile(), labels, key,
-                                                unknown, design, design_id, workbook, states, key_path=kp)
+            st, warning = services.first_reviewer(self.results, self._policy(), self.current_profile(), labels, key,
+                                                  unknown, design, design_id, workbook, states, key_path=kp)
         except services.RefusedError as e:          # profile guard: its own complete message
+            if e.warning:
+                messagebox.showwarning(APP_NAME, e.warning)
             return messagebox.showerror(APP_NAME, str(e))
         except services.ServiceError as e:
             return messagebox.showerror(APP_NAME, "The labels were NOT loaded; nothing was changed.\n\n" + str(e))
-        if got.warning:
-            messagebox.showwarning(APP_NAME, got.warning)
-        self.val, self.ref_labels, self.labels1, self.rater1 = got.val, None, got.labels, got.rater1
-        # 1.8.8 F3: with one reviewer the reference standard is that reviewer, and the report says so
-        from .reference import REF_SINGLE
-        self.rater2_states, self.adjudication, self.reference_choice = None, None, REF_SINGLE
+        if warning:
+            messagebox.showwarning(APP_NAME, warning)
+        self._set_vstate(st)        # reviewer 2, adjudication (and its ID) and any chosen reference are cleared
         for n in ("adjud_btn", "adjimp_btn", "ref_btn"):
             b = self.__dict__.get(n)
             if b is not None:
@@ -2194,16 +2148,12 @@ class AccioApp(ctk.CTk):
         """Second reviewer (services.load_second_reviewer): accepted only through the same verified identity path
         as reviewer 1 (same key file, same Design ID and review mapping)."""
         try:
-            got = services.load_second_reviewer(self.results, self._policy(), self.__dict__.get("rater1"), self.val,
-                                                labels, key, design_id, workbook, states)
+            st = services.second_reviewer(self._vstate(), self.results, self._policy(), labels, key, design_id,
+                                          workbook, states)
         except services.ServiceError as e:
             return messagebox.showerror(APP_NAME, "The second reviewer's labels were NOT compared; nothing was "
                                                   "changed.\n\n" + str(e))
-        self.val["inter_rater"] = got.inter_rater
-        self.rater2_states = got.states
-        # 1.8.8 F3: two reviewers -> the reference standard must be chosen explicitly (never silently reviewer 1)
-        self.adjudication, self.reference_choice = None, None
-        self.val["reference"] = {"Reference standard": services.NOT_CHOSEN}
+        self._set_vstate(st)        # 1.8.8 F3: reference NOT chosen; earlier adjudication and its ID cleared
         for n in ("adjud_btn", "adjimp_btn", "ref_btn"):   # plain lookup: Tk's __getattr__ would recurse
             b = self.__dict__.get(n)
             if b is not None:
@@ -2230,20 +2180,29 @@ class AccioApp(ctk.CTk):
         if not r1:
             return False
         try:
-            val, labels = services.apply_reference(choice, self.results, self._policy(), self.current_profile(),
-                                                   self.val, r1, self.__dict__.get("rater2_states"),
-                                                   self.__dict__.get("adjudication"),
-                                                   self.__dict__.get("adjudication_id"))
+            st = services.choose_reference(self._vstate(), choice, self.results, self._policy(),
+                                           self.current_profile())
         except services.RefusedError as e:
             messagebox.showerror(APP_NAME, str(e))
             return False
         except services.ServiceError as e:
             messagebox.showerror(APP_NAME, f"The reference standard was not changed.\n\n{e}")
             return False
-        self.val, self.reference_choice, self.ref_labels = val, choice, labels
+        self._set_vstate(st)
         self._autosave()
         self._show_validation()
         return True
+
+    _VSTATE = ("val", "rater1", "labels1", "rater2_states", "adjudication", "adjudication_id", "reference_choice",
+               "ref_labels")
+
+    def _vstate(self):
+        """The validation state as the shared services see it (services.ValidationState)."""
+        return services.ValidationState(**{k: self.__dict__.get(k) for k in self._VSTATE})
+
+    def _set_vstate(self, st):
+        for k in self._VSTATE:
+            setattr(self, k, getattr(st, k))
 
     def choose_reference(self):
         from .reference import CHOICES
@@ -2260,18 +2219,22 @@ class AccioApp(ctk.CTk):
         if not p:
             return
         try:
-            decisions, adj_id, n = services.import_adjudication(p, self.val, self.rater1)
+            st, n = services.add_adjudication(self._vstate(), p, self.results, self._policy(),
+                                              self.current_profile())
         except services.InputError as e:
             return messagebox.showwarning(APP_NAME, str(e))
         except services.ServiceError as e:
             return messagebox.showerror(APP_NAME, str(e))
-        self.adjudication, self.adjudication_id = decisions, adj_id
+        had_reference = bool(self.reference_choice)
+        self._set_vstate(st)
+        adj_id = st.adjudication_id
         messagebox.showinfo(APP_NAME, f"Adjudication {adj_id} imported and verified: {n} unit(s) decided, "
                                       f"{len(self.adjudication) - n} left unresolved (not counted as negative).\n\n"
                                       "Choose “Adjudicated reference” under Reference standard to validate against "
                                       "it. The reviewers' original labels are kept.")
-        if self.reference_choice:
-            self.set_reference(self.reference_choice)
+        if had_reference:                         # recomputed with the adjudication by the service
+            self._autosave()
+            self._show_validation()
 
     def save_adjudication(self):
         try:
@@ -2403,8 +2366,8 @@ class AccioApp(ctk.CTk):
                 "file, but are cleared from the window. Save the project first if you have not."):
             return
         self.results, self.last_output, self.val, self.project_path = [], None, None, None
-        for k in ("rater1", "rater2_states", "adjudication", "reference_choice", "ref_labels", "run_info",
-                  "run_summary_lines"):
+        for k in ("rater1", "rater2_states", "adjudication", "adjudication_id", "reference_choice", "ref_labels",
+                  "run_info", "run_summary_lines", "project_sections"):
             self.__dict__.pop(k, None)
         for k in CLASSES:
             num, sub, cap = self.stat[k]
@@ -2744,7 +2707,8 @@ class AccioApp(ctk.CTk):
                 "run_info": self.__dict__.get("run_info") or {},
                 "run_summary": self.__dict__.get("run_summary_lines") or [],
                 "patient_folders": self.__dict__.get("patient_folders", False),
-                "project_path": str(self.__dict__.get("project_path") or "")}
+                "project_path": str(self.__dict__.get("project_path") or ""),
+                **(self.__dict__.get("project_sections") or {})}    # 1.10 sections (corrections ...) kept as-is
 
     def choose_key_dir(self):
         """Q3: key files (review code -> MRN) are kept in their own folder, Documents/Accio/keys by default."""
@@ -2820,9 +2784,8 @@ class AccioApp(ctk.CTk):
         self.run_summary_lines = data.get("run_summary") or None
         self.patient_folders = bool(data.get("patient_folders"))
         self.project_path = (data.get("project_path") or None) if quiet else p
-        for k in ("rater1", "rater2_states", "adjudication", "reference_choice", "ref_labels"):
-            self.__dict__.pop(k, None)
-        self.val = None
+        self._set_vstate(services.ValidationState())     # 1.10 M1: the adjudication ID is cleared too
+        self.project_sections = preserved_sections(data)
         self._done(data["results"], data.get("last_output"), 0, opened=True)
         saved_prof = (data.get("profile") or {}).get("name")
         cur = self.current_profile()

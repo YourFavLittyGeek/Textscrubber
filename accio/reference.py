@@ -20,7 +20,7 @@ import json
 import secrets
 import time
 
-from .research import norm_id
+from .research import norm_id, shown_example
 
 REF_R1 = "Reviewer 1 labels"
 REF_R2 = "Reviewer 2 labels"
@@ -188,10 +188,10 @@ def import_adjudication(path, design_id, expected_units=None) -> dict:
             continue
         u = m["units"].get(code)
         if u is None:
-            problems.append(f"row {n}: review ID {code or '(empty)'} was not sent for adjudication")
+            problems.append(f"row {n}: review ID {shown_example(code) if code else '(empty)'} was not sent for adjudication")
             continue
         if code in seen:
-            problems.append(f"row {n}: review ID {u['shown']} appears more than once")
+            problems.append(f"row {n}: review ID {shown_example(u['shown'])} appears more than once")
             continue
         seen.add(code)
         if norm_token(r[ix["Row check (do not edit)"]]) != u["token"]:

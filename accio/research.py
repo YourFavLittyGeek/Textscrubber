@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import random
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -534,6 +535,13 @@ def design_digest(design) -> str:
                  "sampled": list(design.get("sampled", []))})
 
 
+def shown_example(x) -> str:
+    """An ID quoted in an error message: a review code (RV-0001) is shown; anything else (it could be an MRN
+    typed into the workbook) is not repeated (1.10: no patient identifiers in messages)."""
+    t = str(x or "").strip()
+    return t if re.fullmatch(r"RV-\d{1,6}", t, re.I) else "(not shown)"
+
+
 def review_codes(design):
     """{normalised code shown to the reviewer: internal review ID} for the units the reviewer labels."""
     out = {}
@@ -583,12 +591,12 @@ def translate_verified(labels, design, workbook):
     ids = [norm_id(x) for x in workbook.get("ids", []) if str(x or "").strip()]
     dup = sorted({x for x in ids if ids.count(x) > 1})
     if dup:
-        raise KeyMismatchError(f"The workbook lists {len(dup)} review ID(s) more than once (e.g. {dup[0]}). "
+        raise KeyMismatchError(f"The workbook lists {len(dup)} review ID(s) more than once (e.g. {shown_example(dup[0])}). "
                                "Review IDs must not be copied or edited.")
     unknown = sorted(set(ids) - set(codes))
     if unknown:
         raise KeyMismatchError(f"The workbook has {len(unknown)} review ID(s) that are not in the key file "
-                               f"(e.g. {unknown[0]}). Review IDs must not be edited.")
+                               f"(e.g. {shown_example(unknown[0])}). Review IDs must not be edited.")
     missing = set(codes) - set(ids)
     if missing:
         raise KeyMismatchError(f"{len(missing)} review ID(s) of the key file are missing from the workbook's ID "
