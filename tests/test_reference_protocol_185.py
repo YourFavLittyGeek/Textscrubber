@@ -97,11 +97,11 @@ def test_pseudonymous_codes_translate_back_exactly(tmp_path):
     from accio.research import norm_id
     labels, _ = collect_labels((c, truth[design["crosswalk"][norm_id(c)]]) for c in codes)
     # 1.8.7: translation only with the workbook's provenance (the unverified call is refused)
-    from accio.research import MAPPING_DIGEST, KeyMismatchError, translate_verified
+    from accio.research import KeyMismatchError, translate_verified
     with pytest.raises(KeyMismatchError):
         translate_labels(labels, design)
-    about = {r[0]: r[1] for r in load_workbook(path)["About"].iter_rows(values_only=True)}
-    wbinfo = {"Design ID": about["Design ID"], MAPPING_DIGEST: about[MAPPING_DIGEST], "ids": codes}
+    from accio.research import read_review_workbook          # 1.8.8: identity incl. per-row check codes
+    wbinfo = read_review_workbook(path)
     internal = translate_verified(labels, design, wbinfo)
     assert set(internal) == {k for k in truth}
     prov = provenance(design, res, POL, internal, d["Design ID"])

@@ -49,12 +49,9 @@ def export(tmp_path, res, picks, name, **kw):
 
 
 def wb_info(path, sheet="Patient labels"):
-    wb = load_workbook(path)
-    about = {r[0]: r[1] for r in wb["About"].iter_rows(values_only=True)}
-    rows = list(wb[sheet].iter_rows(values_only=True))
-    i = rows[0].index("Review ID")
-    return {"Design ID": about.get("Design ID"), MAPPING_DIGEST: about.get(MAPPING_DIGEST),
-            "ids": [r[i] for r in rows[1:]]}
+    # 1.8.8: the production reader (Design ID, digest, row-integrity version, (Review ID, row check) per row)
+    from accio.research import read_review_workbook
+    return read_review_workbook(path, sheet)
 
 
 def code_of(key_path):
@@ -150,7 +147,8 @@ def test_h1_reordered_rows_still_match(tmp_path):
                 c.value = x
     _edit_key(k, shuffle)
     info = wb_info(w)
-    info["ids"] = list(reversed(info["ids"]))
+    info["ids"] = list(reversed(info["ids"]))             # whole rows reordered (1.8.8: ID and row check together)
+    info["rows"] = list(reversed(info["rows"]))
     out = translate_verified({code["M111"]: True, code["(no MRN) n1"]: False}, read_design(k), info)
     assert out == {"M111": True, "(no MRN) n1": False}
 
@@ -159,12 +157,15 @@ def test_h1_duplicate_unknown_missing_ids_refused(tmp_path):
     res = cohort()
     _s, _d, w, k = export(tmp_path, res, ["a1", "b1", "c1"], "A.xlsx")
     d, info = read_design(k), wb_info(w)
-    with pytest.raises(KeyMismatchError, match="more than once"):
-        translate_verified({}, d, {**info, "ids": info["ids"] + [info["ids"][0]]})
-    with pytest.raises(KeyMismatchError, match="not in the key"):
-        translate_verified({}, d, {**info, "ids": info["ids"][:-1] + ["RV-0099"]})
+    rows = info["rows"]                                     # 1.8.8: rows carry (Review ID, row check)
+    dup = rows + [rows[0]]
+    with pytest.raises(KeyMismatchError, match="more than one row"):
+        translate_verified({}, d, {**info, "rows": dup, "ids": [a for a, _ in dup]})
+    unk = rows[:-1] + [("RV-0099", rows[-1][1])]
+    with pytest.raises(KeyMismatchError, match="do not match"):
+        translate_verified({}, d, {**info, "rows": unk, "ids": [a for a, _ in unk]})
     with pytest.raises(KeyMismatchError, match="missing"):
-        translate_verified({}, d, {**info, "ids": info["ids"][:-1]})
+        translate_verified({}, d, {**info, "rows": rows[:-1], "ids": info["ids"][:-1]})
     with pytest.raises(KeyMismatchError, match="not review codes"):
         translate_verified({"RV-0099": True}, d, info)
 

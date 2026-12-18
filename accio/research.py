@@ -362,6 +362,75 @@ def _read_design(wb):
     return d
 
 
+ROW_CHECK = "Row check"
+ROW_CHECK_COL = "Row check (do not edit)"
+ROW_INTEGRITY = "Row integrity version"
+ROW_INTEGRITY_VERSION = "1"
+_TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"        # no 0/O/1/I: unambiguous when read or typed
+
+
+def new_row_tokens(n):
+    """n distinct random row check codes like 'K7QF-2M9X'. Random (secrets), unrelated to any identifier; they start
+    with a letter so spreadsheets never turn them into numbers or dates. Purpose: detect ACCIDENTAL separation of a
+    Review ID from its row (single-column sort, swapped or copied cells). Not a cryptographic signature."""
+    import secrets
+    out = set()
+    while len(out) < n:
+        t = secrets.choice(_TOKEN_ALPHABET[:24]) + "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(7))
+        out.add(t[:4] + "-" + t[4:])
+    return list(out)
+
+
+def norm_token(v) -> str:
+    return str(v or "").strip().upper()
+
+
+def review_tokens(design):
+    """{normalised review code: row check code} for the units the reviewer labels (1.8.8 keys); {} for older keys."""
+    out = {}
+    for row in design.get("crosswalk_rows", []):
+        shown, internal, rep = row.get("Review ID shown"), row.get("Review ID"), row.get("Report ID shown")
+        if shown and internal and (not rep or rep == shown) and norm_token(row.get(ROW_CHECK)):
+            out[norm_id(shown)] = norm_token(row.get(ROW_CHECK))
+    return out
+
+
+def workbook_rows(header, rows, id_col):
+    """(Review ID, row check) for EVERY row of a label sheet that has an ID, read from the same row. The row check
+    is None for every row when the sheet has no row-check column (older workbooks)."""
+    from .ingest import _fmt
+    ii = header.index(id_col)
+    ti = next((i for i, h in enumerate(header) if str(h or "").strip().lower().startswith("row check")), None)
+    out = []
+    for r in rows:
+        if ii < len(r) and r[ii] not in (None, "") and _fmt(r[ii]):
+            out.append((_fmt(r[ii]), (_fmt(r[ti]) if ti is not None and ti < len(r) and r[ti] is not None else "")
+                        if ti is not None else None))
+    return out
+
+
+def read_review_workbook(path, sheet=None):
+    """Identity information of an Accio reviewer workbook, read the way the label import reads it: Design ID,
+    mapping digest and row-integrity version (About sheet), and (Review ID, row check) of every row of the label
+    sheet. Used by the export's own pair check and by tests; the GUI builds the same dict from the chosen sheet."""
+    from openpyxl import load_workbook
+    from .ingest import _header_names
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        about = {r[0]: r[1] for r in wb["About"].iter_rows(values_only=True) if r and r[0]} \
+            if "About" in wb.sheetnames else {}
+        ws = wb[sheet] if sheet else wb.worksheets[0]
+        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    finally:
+        wb.close()
+    header = _header_names(rows[0]) if rows else []
+    if REVIEW_ID not in header:
+        raise ValueError("the label sheet has no 'Review ID' column")
+    pairs = workbook_rows(header, rows[1:], REVIEW_ID)
+    return {"Design ID": str(about.get("Design ID") or ""), MAPPING_DIGEST: str(about.get(MAPPING_DIGEST) or ""),
+            ROW_INTEGRITY: str(about.get(ROW_INTEGRITY) or ""), "ids": [a for a, _ in pairs], "rows": pairs}
+
+
 class KeyMismatchError(ValueError):
     """The key file cannot be proven to belong to the reviewer workbook: no label may be translated."""
 
@@ -381,8 +450,11 @@ def mapping_digest(design_id, fingerprint, unit, rows) -> str:
     -> report). Written to BOTH the reviewer workbook (About) and the key file. Order-independent.
     Threat model: detects an accidental mismatch (key of another project, cohort or design; edited or truncated
     mapping). It is an unkeyed digest, so it does NOT protect against someone who deliberately edits both files."""
+    # 1.8.8: the row check code is part of the mapping when present (keys made before 1.8.8 still hash as before,
+    # so they are recognised and then refused for lacking row integrity, not mistaken for an edited key)
     m = sorted([str(r.get("Review ID shown") or ""), str(r.get("Review ID") or ""), str(r.get("Report ID shown") or ""),
-                str(r.get("Report") or "")] for r in rows)
+                str(r.get("Report") or "")] + ([norm_token(r.get(ROW_CHECK))] if norm_token(r.get(ROW_CHECK)) else [])
+               for r in rows)
     return _sha({"design": str(design_id), "fingerprint": str(fingerprint), "unit": str(unit), "mapping": m})
 
 
@@ -440,6 +512,7 @@ def translate_verified(labels, design, workbook):
         raise KeyMismatchError("The reviewer workbook and the key file carry different mapping digests: the key "
                                "does not belong to this workbook (or one of them was edited).")
     codes = review_codes(design)
+    _check_row_integrity(design, workbook, codes)
     ids = [norm_id(x) for x in workbook.get("ids", []) if str(x or "").strip()]
     dup = sorted({x for x in ids if ids.count(x) > 1})
     if dup:
@@ -457,6 +530,47 @@ def translate_verified(labels, design, workbook):
     if stray:
         raise KeyMismatchError(f"{len(stray)} label(s) are for IDs that are not review codes of this workbook.")
     return {codes[norm_id(k)]: v for k, v in labels.items()}
+
+
+ROW_REFUSAL = ("Review ID and row check code do not match{detail}. The workbook may have been partially sorted "
+               "(a single column moved) or modified. No labels were imported. Restore the reviewer's original "
+               "workbook, or re-export the review package.")
+
+
+def _check_row_integrity(design, workbook, codes):
+    """1.8.8 row integrity: every row of the label sheet must carry the (Review ID, row check) pair the key file
+    recorded for it, each exactly once, so that the label and notes read from that row belong to that unit.
+    Keys with a mapping digest but no row checks (1.8.6 / 1.8.7) are refused: re-export (no weaker fallback)."""
+    tokens = review_tokens(design)
+    if not tokens or str(design.get(ROW_INTEGRITY) or "") != ROW_INTEGRITY_VERSION:
+        raise KeyMismatchError("This review package was made before Accio 1.8.8 and has no row-integrity check, so it "
+                               "cannot be proven that each label is still on its own patient's row. No labels were "
+                               "imported. Export a new review package with this version and have it reviewed again.")
+    if set(tokens) != set(codes):
+        raise KeyMismatchError("The key file does not hold a row check code for every review unit; use the original "
+                               "key file.")
+    if str(workbook.get(ROW_INTEGRITY) or "") != ROW_INTEGRITY_VERSION:
+        raise KeyMismatchError(ROW_REFUSAL.format(detail=" (the workbook's About sheet has no row-integrity version)"))
+    rows = workbook.get("rows")
+    if rows is None or any(t is None for _a, t in rows):
+        raise KeyMismatchError(ROW_REFUSAL.format(detail=" (the 'Row check' column is missing)"))
+    if [norm_id(a) for a, _ in rows] != [norm_id(x) for x in workbook.get("ids", []) if str(x or "").strip()]:
+        raise KeyMismatchError(ROW_REFUSAL.format(detail=" (the IDs given do not come from the checked rows)"))
+    seen_t, bad = set(), 0
+    for a, t in rows:
+        t = norm_token(t)
+        if not t:
+            raise KeyMismatchError(ROW_REFUSAL.format(detail=f" (row of {a} has no row check code)"))
+        if t in seen_t:
+            raise KeyMismatchError(ROW_REFUSAL.format(detail=" (a row check code appears on more than one row)"))
+        seen_t.add(t)
+        if tokens.get(norm_id(a)) != t:
+            bad += 1
+    if bad:
+        raise KeyMismatchError(ROW_REFUSAL.format(detail=f" on {bad} row(s)"))
+    internal = [codes[norm_id(a)] for a, _ in rows if norm_id(a) in codes]
+    if len(internal) != len(set(internal)):
+        raise KeyMismatchError("Two review rows lead to the same patient in the key file; the key is not usable.")
 
 
 def translate_states(states, design, workbook):

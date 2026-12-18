@@ -26,7 +26,7 @@ FILLS = {
     "Unlikely": PatternFill("solid", fgColor="F2F2F2"),
 }
 from . import __version__
-from .research import patient_rollup, sha256_profile
+from .research import patient_rollup, read_review_workbook, sha256_profile
 
 NAVY = "1E2B4A"          # from the Accio icon
 HEAD_FILL = PatternFill("solid", fgColor=NAVY)
@@ -694,7 +694,8 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     from .dates import date_key
     from .eligibility import POLICY_TEXT, eligible
     import copy
-    from .research import (DESIGN_DIGEST, MAPPING_DIGEST, cohort_fingerprint, design_digest, mapping_digest,
+    from .research import (DESIGN_DIGEST, MAPPING_DIGEST, ROW_CHECK, ROW_CHECK_COL, ROW_INTEGRITY,
+                           ROW_INTEGRITY_VERSION, cohort_fingerprint, design_digest, mapping_digest, new_row_tokens,
                            patient_key, review_id)
     if not design:
         raise ReviewExportError("A review workbook needs the sampling design (sampling_design()).")
@@ -771,25 +772,28 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     def rcode(i):
         return f"RV-{i:04d}" if pseudonymous else None
     crosswalk = []
+    tokens = new_row_tokens(len(sample))     # 1.8.8 row integrity: one random check code per review row
+    design[ROW_INTEGRITY] = ROW_INTEGRITY_VERSION
     wb = Workbook()
     ws = wb.active
     if grouped is not None:
         ws.title = "Patient labels"
         cols = ["Review #", "Review ID"] + ([] if pseudonymous else ["MRN"]) + [
             "Reports to review", "First valid report date", "Last valid report date", "Reports without a valid date",
-            PATIENT_LABEL_COL, "Reviewer notes"]
-        _header(ws, cols, [9, 26] + ([] if pseudonymous else [16]) + [10, 14, 14, 12, 26, 50])
+            PATIENT_LABEL_COL, "Reviewer notes", ROW_CHECK_COL]
+        _header(ws, cols, [9, 26] + ([] if pseudonymous else [16]) + [10, 14, 14, 12, 26, 50, 16])
         rs_rows = []
         for i, r in enumerate(sample, 1):
             reps = grouped[patient_key(r)]
             keys = [date_key(x.meta.get("Report date", "")) for x in reps]
             valid = sorted(k[:10] for k in keys if k)
             shown_id = rcode(i) or review_id(r, unit)
+            tok = tokens[i - 1]
             crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
-                              "MRN": r.meta.get("MRN", ""), "Report ID shown": "", "Report": ""})
+                              "MRN": r.meta.get("MRN", ""), "Report ID shown": "", "Report": "", ROW_CHECK: tok})
             _append(ws, [i, shown_id] + ([] if pseudonymous else [r.meta.get("MRN", "")]) + [
                 len(reps), valid[0] if valid else "", valid[-1] if valid else "", sum(1 for k in keys if not k),
-                "", ""])
+                "", "", tok])
             for j, x in enumerate(reps, 1):
                 rep_id = f"{shown_id}-{j:02d}" if pseudonymous else review_id(x, "report")
                 crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
@@ -812,16 +816,18 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     else:
         ws.title = "Review"
         _header(ws, ["Review #", "Review ID"] + ([] if pseudonymous else ["MRN", "Accession"]) + [
-            "Report date", "Report text", REPORT_LABEL_COL, "Reviewer notes"],
-            [9, 24] + ([] if pseudonymous else [16, 16]) + [13, 100, 20, 40])
+            "Report date", "Report text", REPORT_LABEL_COL, "Reviewer notes", ROW_CHECK_COL],
+            [9, 24] + ([] if pseudonymous else [16, 16]) + [13, 100, 20, 40, 16])
         for i, r in enumerate(sample, 1):
             shown_id = rcode(i) or review_id(r, unit)
+            tok = tokens[i - 1]
             crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
                               "MRN": r.meta.get("MRN", ""), "Report ID shown": shown_id,
-                              "Report": review_id(r, "report"), "Accession": r.meta.get("Accession", "")})
+                              "Report": review_id(r, "report"), "Accession": r.meta.get("Accession", ""),
+                              ROW_CHECK: tok})
             k = date_key(r.meta.get("Report date", ""))
             _append(ws, [i, shown_id] + ([] if pseudonymous else [r.meta.get("MRN", ""), r.meta.get("Accession", "")])
-                    + [k[:10] if k else "", text_of(r)[:MAX_CELL], "", ""])
+                    + [k[:10] if k else "", text_of(r)[:MAX_CELL], "", "", tok])
             scan(shown_id, r)
             for c in ws[ws._current_row]:
                 c.alignment = Alignment(vertical="top", wrap_text=True)
@@ -847,7 +853,8 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     ab = wb.create_sheet("About")
     _append(ab, ["Design ID", design["Design ID"]])
     _append(ab, [MAPPING_DIGEST, design[MAPPING_DIGEST]])
-    _append(ab, ["Match labels on", "Review ID"])
+    _append(ab, ["Match labels on", "Review ID + row check"])
+    _append(ab, [ROW_INTEGRITY, ROW_INTEGRITY_VERSION])
     _append(ab, ["Privacy", ("Automated rule-based redaction was applied to the report text. " if deid else
                              "Report text is shown AS WRITTEN (no redaction). ")
                  + "Report dates and dates in the text are shown (not shifted). Automated checks cannot find every "
@@ -856,7 +863,7 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     _append(ab, ["How to label", "Follow the Protocol sheet. " + (
         "Read every report of the patient on the Reports sheet, then give ONE label per patient on the Patient "
         "labels sheet (1, 0 or I)." if grouped is not None else "Give one label per report (1, 0 or I).")
-        + " Do not change Review IDs."])
+        + " Do not change Review IDs or the row check codes. You may sort WHOLE rows; never sort or move single columns."])
     # Accio's answers and the identity crosswalk go to a SEPARATE file: a hidden sheet in the reviewer's
     # workbook can be un-hidden with one right-click, which would unblind the reviewer.
     kb = Workbook()
@@ -870,11 +877,11 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         _append(key, [i, rcode(i) or review_id(r, unit), review_id(r, unit), r.meta.get("MRN", ""),
                       r.meta.get("Accession", ""), r.classification, r.score, review_id(r, "report"), shown_n])
     cw = kb.create_sheet("Crosswalk")
-    _header(cw, ["Review ID shown", "Review ID", "MRN", "Report ID shown", "Report", "Accession"],
-            [14, 26, 16, 16, 30, 16])
+    _header(cw, ["Review ID shown", "Review ID", "MRN", "Report ID shown", "Report", "Accession", ROW_CHECK],
+            [14, 26, 16, 16, 30, 16, 14])
     for row in crosswalk:
         _append(cw, [row.get(k, "") for k in ("Review ID shown", "Review ID", "MRN", "Report ID shown", "Report",
-                                               "Accession")])
+                                               "Accession", ROW_CHECK)])
     pv = kb.create_sheet("Privacy review")
     _header(pv, ["Review ID / Report ID shown", "Category", "Text around it (as shown to the reviewer)"], [22, 22, 100])
     for row in privacy_rows:
@@ -948,6 +955,12 @@ def _check_review_pair(wb_path, key_path, expect):
             or mapping_digest(d.get("Design ID"), d.get("Cohort fingerprint"), d.get("Unit"),
                               d.get("crosswalk_rows", [])) != expect[MAPPING_DIGEST]):
         problems.append("mapping digest")
+    if not problems:
+        from .research import KeyMismatchError, translate_verified
+        try:
+            translate_verified({}, d, read_review_workbook(wb_path))
+        except (KeyMismatchError, ValueError) as e:
+            problems.append(f"row integrity ({e})")
     if not (n_wb == n_key == expect["units"]):
         problems.append(f"review-unit count (workbook {n_wb}, key {n_key}, sample {expect['units']})")
     if problems:

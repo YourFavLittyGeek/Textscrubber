@@ -1,0 +1,5 @@
+accio 1.8.7 | /tmp/claude-0/s/999575072757/scratchpad/audit187/rc
+  unchanged                          ACCEPTED: 0 of 5 patients carry another patient's label 
+  whole rows sorted                  ACCEPTED: 0 of 5 patients carry another patient's label 
+  Review ID column sorted alone      ACCEPTED: 4 of 5 patients carry another patient's label ['(NO MRN) N1', 'M111', 'M222', 'M444']
+  two Review IDs swapped             ACCEPTED: 2 of 5 patients carry another patient's label ['M111', 'M222']

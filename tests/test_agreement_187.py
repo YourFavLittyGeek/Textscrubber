@@ -159,15 +159,15 @@ def _fill(src, dst, answers, notes=None, reverse=False):
 
 
 def _read(path):
-    from accio.research import MAPPING_DIGEST, norm_id
+    from accio.research import norm_id
     wb = load_workbook(path)
-    about = {r[0]: r[1] for r in wb["About"].iter_rows(values_only=True)}
     rows = list(wb["Patient labels"].iter_rows(values_only=True))
     h = list(rows[0])
     ii, li, ni = h.index("Review ID"), h.index(next(x for x in h if str(x).startswith("Patient-level"))), \
         h.index("Reviewer notes")
     states = collect_label_states((r[ii], r[li]) for r in rows[1:])
-    info = {"Design ID": about["Design ID"], MAPPING_DIGEST: about[MAPPING_DIGEST], "ids": [r[ii] for r in rows[1:]],
+    from accio.research import read_review_workbook          # 1.8.8: identity incl. per-row check codes
+    info = {**read_review_workbook(path, "Patient labels"),
             "notes": {norm_id(r[ii]): r[ni] for r in rows[1:] if r[ni]}}
     return states, info
 

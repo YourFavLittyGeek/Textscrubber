@@ -1,0 +1,5 @@
+accio 1.8.7 | /home/user/Textscrubber
+  unchanged                          ACCEPTED: 0 of 5 patients carry another patient's label 
+  whole rows sorted                  ACCEPTED: 0 of 5 patients carry another patient's label 
+  Review ID column sorted alone      REFUSED: Review ID and row check code do not match on 4 row(s). The workbook may have been partially sorted (
+  two Review IDs swapped             REFUSED: Review ID and row check code do not match on 2 row(s). The workbook may have been partially sorted (

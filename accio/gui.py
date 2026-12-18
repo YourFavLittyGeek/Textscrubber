@@ -984,10 +984,10 @@ class LabelsDialog(ctk.CTkToplevel):
         rid = next((h for h, l in zip(self.header, low) if l == "review id"), None)
         self.key.set("Review ID" if rid else "MRN" if mrn else ("Accession" if acc else "MRN"))
         self.id_col.set(rid or mrn or acc or (self.header[0] if self.header else ""))
-        self.design_id, self.mapping_digest = "", ""
+        self.design_id, self.mapping_digest, self.row_integrity = "", "", ""
         try:                                  # Design ID written by Accio's review sample ("About" sheet)
             from openpyxl import load_workbook
-            from .research import MAPPING_DIGEST
+            from .research import MAPPING_DIGEST, ROW_INTEGRITY
             wb = load_workbook(self.path, read_only=True)
             try:
                 if "About" in wb.sheetnames:
@@ -996,6 +996,8 @@ class LabelsDialog(ctk.CTkToplevel):
                             self.design_id = str(row[1])
                         elif row and row[0] == MAPPING_DIGEST:
                             self.mapping_digest = str(row[1])
+                        elif row and row[0] == ROW_INTEGRITY:
+                            self.row_integrity = str(row[1])
             finally:
                 wb.close()                    # read-only workbooks keep the file open on Windows
         except Exception:                     # CSV or another workbook: no design id
@@ -1024,18 +1026,20 @@ class LabelsDialog(ctk.CTkToplevel):
         return labels, unknown
 
     def workbook_info(self):
-        """What the label import needs to verify the workbook: its Design ID, mapping digest, EVERY ID in the
-        chosen ID column (labelled or not) and the reviewer's notes by ID."""
+        """What the label import needs to verify the workbook: its Design ID, mapping digest, row-integrity
+        version, (Review ID, row check) of EVERY row of the chosen sheet (labelled or not; 1.8.8) and the
+        reviewer's notes by ID (used only after the rows are verified)."""
         from .ingest import _fmt
-        from .research import MAPPING_DIGEST, norm_id
+        from .research import MAPPING_DIGEST, ROW_INTEGRITY, norm_id, workbook_rows
         ii = self.header.index(self.id_col.get())
         low = [h.lower() for h in self.header]
         ni = next((i for i, h in enumerate(low) if h == "reviewer notes"), None)
-        ids = [_fmt(r[ii]) for r in self.rows if ii < len(r) and r[ii] not in (None, "")]
+        rows = workbook_rows(self.header, self.rows, self.id_col.get())
+        ids = [a for a, _t in rows]
         notes = {norm_id(_fmt(r[ii])): _fmt(r[ni]) for r in self.rows
                  if ni is not None and ii < len(r) and ni < len(r) and r[ii] not in (None, "") and r[ni]}
         return {"Design ID": self.design_id, MAPPING_DIGEST: getattr(self, "mapping_digest", ""), "ids": ids,
-                "notes": notes}
+                "rows": rows, ROW_INTEGRITY: self.__dict__.get("row_integrity", ""), "notes": notes}
 
     def _count(self):
         labels, unknown = self._collect()
