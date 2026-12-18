@@ -1,0 +1,4 @@
+EXAMINATION: MRA head
+CLINICAL: Dizziness. Patient Marta Lindqvist, DOB 04/09/1961, MRN 7734021.
+FINDINGS: No intracranial aneurysm is identified.
+IMPRESSION: No aneurysm.

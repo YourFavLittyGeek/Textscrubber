@@ -1,0 +1,4 @@
+EXAMINATION: CTA head
+CLINICAL: Dizziness. Patient Marta Lindqvist, DOB 04/09/1961, MRN 7734021.
+FINDINGS: There is a 4 mm saccular aneurysm arising from the right PCOM.
+IMPRESSION: Saccular 4 mm right PCOM aneurysm.

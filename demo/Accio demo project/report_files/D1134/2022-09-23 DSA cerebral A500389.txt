@@ -1,0 +1,4 @@
+EXAMINATION: DSA cerebral
+CLINICAL: Dizziness.
+FINDINGS: There is a 5 mm saccular aneurysm at the basilar tip. Neck measures 2 mm.
+IMPRESSION: Stable 5 mm left Basilar tip aneurysm.

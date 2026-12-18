@@ -1,0 +1,4 @@
+EXAMINATION: MRA head
+CLINICAL: Follow-up of known findings.
+FINDINGS: Normal intracranial arteries. No aneurysm, stenosis or occlusion.
+IMPRESSION: No aneurysm.

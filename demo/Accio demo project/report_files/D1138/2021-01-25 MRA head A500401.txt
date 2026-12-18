@@ -1,0 +1,4 @@
+EXAMINATION: MRA head
+CLINICAL: Follow-up of known findings.
+FINDINGS: There is no evidence of an intracranial aneurysm or vascular malformation.
+IMPRESSION: No aneurysm.

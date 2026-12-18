@@ -1,0 +1,4 @@
+EXAMINATION: MRA head
+CLINICAL: Headache.
+FINDINGS: There is a 10 mm saccular aneurysm arising from the left ophthalmic segment of the ICA. Neck measures 2 mm.
+IMPRESSION: Enlarging 10 mm left ICA aneurysm.

@@ -1,0 +1,4 @@
+EXAMINATION: CTA head
+CLINICAL: Headache.
+FINDINGS: No intracranial aneurysm is identified.
+IMPRESSION: No aneurysm.

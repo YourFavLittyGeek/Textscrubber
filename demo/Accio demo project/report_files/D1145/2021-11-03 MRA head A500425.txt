@@ -1,0 +1,4 @@
+EXAMINATION: MRA head
+CLINICAL: Headache.
+FINDINGS: Infundibulum at the origin of the right PCOM; no aneurysm.
+IMPRESSION: No aneurysm.

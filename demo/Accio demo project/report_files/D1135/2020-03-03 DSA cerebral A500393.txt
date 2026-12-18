@@ -1,0 +1,4 @@
+EXAMINATION: DSA cerebral
+CLINICAL: Dizziness. Patient Marta Lindqvist, DOB 04/09/1961, MRN 7734021.
+FINDINGS: Normal intracranial arteries. No aneurysm, stenosis or occlusion.
+IMPRESSION: No aneurysm.
