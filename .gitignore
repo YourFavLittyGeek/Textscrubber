@@ -4,3 +4,4 @@ build/
 dist/
 *.spec
 ~$*.xlsx
+web/node_modules/
