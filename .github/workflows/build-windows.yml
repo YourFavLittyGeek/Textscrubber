@@ -3,7 +3,7 @@ name: Build Windows installer
 on:
   push:
     tags: ["v*"]
-    branches: ["claude/festive-euler-l0h68q", "claude/accio-audit-rebuild"]
+    branches: ["claude/festive-euler-l0h68q", "claude/accio-audit-rebuild", "claude/accio-1.8.8-research-integrity"]
   pull_request:
     branches: ["main", "claude/accio-audit-rebuild"]
   workflow_dispatch:
@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: python -m pip install -r requirements-dev.txt -c requirements-lock.txt pyinstaller
+        run: python -m pip install -r requirements-dev.txt -c requirements-lock.txt pyinstaller==6.22.3
       - name: Lint
         run: python -m pyflakes accio
       - name: Tests (unit, integration, statistics, privacy, regression)
@@ -41,6 +41,26 @@ jobs:
           $env:ACCIO_VERSION = (python -c "import accio; print(accio.__version__)")
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+      - name: Self-test of the frozen program (no window)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Accio\Accio.exe -ArgumentList "--self-test", "$PWD\selftest-frozen.json" -Wait -PassThru
+          Get-Content selftest-frozen.json
+          if ($p.ExitCode -ne 0) { throw "frozen self-test failed (exit $($p.ExitCode))" }
+      - name: Silent install, self-test of the installed program, silent uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\Accio-Setup-*.exe | Select-Object -First 1
+          $i = Start-Process -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/LOG=install.log" -Wait -PassThru
+          if ($i.ExitCode -ne 0) { Get-Content install.log; throw "silent install failed (exit $($i.ExitCode))" }
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\Accio\Accio.exe"
+          if (-not (Test-Path $exe)) { Get-Content install.log; throw "Accio.exe not found at $exe" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "$PWD\selftest-installed.json" -Wait -PassThru
+          Get-Content selftest-installed.json
+          if ($p.ExitCode -ne 0) { throw "installed self-test failed (exit $($p.ExitCode))" }
+          $un = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs\Accio") -Filter "unins*.exe" | Select-Object -First 1
+          $u = Start-Process -FilePath $un.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "silent uninstall failed (exit $($u.ExitCode))" }
       # Optional code signing: add a CERT_PFX (base64) and CERT_PASSWORD secret, then uncomment.
       # - name: Sign
       #   shell: pwsh
@@ -56,4 +76,8 @@ jobs:
         if: always()
         with:
           name: test-results
-          path: test-results.xml
+          path: |
+            test-results.xml
+            selftest-frozen.json
+            selftest-installed.json
+            install.log

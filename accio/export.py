@@ -741,6 +741,15 @@ def key_path_for(path, key_dir=None):
     return Path(key_dir or default_keys_dir()) / (Path(path).stem + KEY_SUFFIX)
 
 
+class ReviewExportLocked(ReviewExportError):
+    """A destination file could not be replaced because it is open or locked (1.8.8 F11); nothing was changed."""
+
+
+def _locked(e, name):
+    return ReviewExportLocked(f"“{name}” is open in another program (for example Excel) or locked, so it could not "
+                              "be replaced. Nothing was changed. Close the file and try again.")
+
+
 class ExportResult(tuple):
     """(workbook path, key path) plus what happened: transaction id, where replaced files were kept, and any
     clean-up problem that the user must be told about."""
@@ -1215,6 +1224,8 @@ def _write_review_pair(savers, kb, dest_key, expect, overwrite):
     from .transact import Transaction
     try:
         dest_key.parent.mkdir(parents=True, exist_ok=True)
+        for d_, _s in savers:
+            d_.parent.mkdir(parents=True, exist_ok=True)
         roles = {("workbook" if i == 0 else f"workbook-{i + 1}"): d for i, (d, _s) in enumerate(savers)}
         tx = Transaction("review export", {**roles, "key": dest_key})
     except OSError as e:
@@ -1237,6 +1248,9 @@ def _write_review_pair(savers, kb, dest_key, expect, overwrite):
             tx.publish()
         except FileExistsError as e:
             raise ReviewExportError(f"“{e}” appeared while exporting; nothing was published.") from e
+        except PermissionError as e:
+            raise _locked(e, Path(getattr(e, "filename2", None) or getattr(e, "filename", None) or "").name
+                          or "A destination file") from e
         except OSError as e:
             raise ReviewExportError(f"Publishing the files failed ({type(e).__name__}: {e}); nothing was changed "
                                     "(any previous files were restored).") from e

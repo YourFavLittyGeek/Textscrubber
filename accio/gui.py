@@ -18,7 +18,7 @@ import customtkinter as ctk
 
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
-from .export import (ReviewExportError, ReviewExportIncomplete, export, export_adjudication, export_review,
+from .export import (ReviewExportError, ReviewExportIncomplete, ReviewExportLocked, export, export_adjudication, export_review,
                      export_validation, key_path_for, review_privacy_items, review_privacy_preview, reviewer_names,
                      reviewer_paths)
 from .pipeline import guard_incomplete, prepare_reports
@@ -2017,8 +2017,10 @@ class AccioApp(ctk.CTk):
             return
         has_mrn = any(str(r.meta.get("MRN") or "").strip() for r in self.results)
         unit, per = ("patient" if has_mrn else "report"), {"Likely": 50, "Possible": 50, "Unlikely": 100}
-        sample = review_sample(self.results, per, unit=unit, policy=self._policy())
-        design = sampling_design(self.results, sample, per, 2026, unit, self._policy())
+        import secrets as _secrets             # 1.8.8 F14: a new random draw each time; the seed is recorded in the
+        seed = _secrets.randbelow(10 ** 9)     # design (key file), so the draw can be reproduced from it
+        sample = review_sample(self.results, per, seed=seed, unit=unit, policy=self._policy())
+        design = sampling_design(self.results, sample, per, seed, unit, self._policy())
         deid = bool(run_options().get("review_deid", True))         # 1.8.8 Q6: redaction ON by default
         pv = review_privacy_preview(sample, self.results, self._policy(), unit, deid)
         flags = ", ".join(f"{n} {c}" for c, n in sorted(pv["flags"].items())) or "none"
@@ -2069,8 +2071,8 @@ class AccioApp(ctk.CTk):
                                 profile=self.current_profile(), deid=deid,
                                 overwrite=bool(existing), key_path=kp, reviewers=names, privacy_review=privacy)
             _p, key_path = out
-        except PermissionError:
-            return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
+        except ReviewExportLocked as e:       # 1.8.8 F11: name the file; nothing about re-running the analysis
+            return messagebox.showerror(APP_NAME, f"The review sample was NOT created.\n\n{e}")
         except ReviewExportIncomplete as e:    # files may be on disk in an unsafe state: say exactly what to do
             return messagebox.showerror(APP_NAME, f"The review sample export did NOT complete.\n\n{e}")
         except ReviewExportError as e:        # refused on purpose: nothing was written, nothing to open
