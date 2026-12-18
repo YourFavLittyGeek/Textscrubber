@@ -359,10 +359,24 @@ def _read_design(wb):
                 d["crosswalk"][norm_id(shown)] = str(internal)
             elif shown and internal and row[3] == shown:   # report-level sample: one row per report
                 d["crosswalk"][norm_id(shown)] = str(internal)
+    d["copies"], d["copies_rows"] = {}, []
+    if COPIES_SHEET in wb.sheetnames:                    # 1.8.8 F2: one row per (reviewer copy, review unit)
+        rows = list(wb[COPIES_SHEET].iter_rows(values_only=True))
+        head = [str(h) for h in rows[0]] if rows else []
+        for row in rows[1:]:
+            r = {h: ("" if v is None else str(v)) for h, v in zip(head, row)}
+            if not r.get(COPY_ID):
+                continue
+            d["copies_rows"].append(r)
+            c = d["copies"].setdefault(r[COPY_ID], {REVIEWER: r.get(REVIEWER, ""), "tokens": {}})
+            c["tokens"][norm_id(r.get("Review ID shown"))] = norm_token(r.get(ROW_CHECK))
     return d
 
 
 ROW_CHECK = "Row check"
+COPY_ID = "Reviewer copy ID"
+REVIEWER = "Reviewer"
+COPIES_SHEET = "Reviewer copies"
 ROW_CHECK_COL = "Row check (do not edit)"
 ROW_INTEGRITY = "Row integrity version"
 ROW_INTEGRITY_VERSION = "1"
@@ -385,14 +399,9 @@ def norm_token(v) -> str:
     return str(v or "").strip().upper()
 
 
-def review_tokens(design):
-    """{normalised review code: row check code} for the units the reviewer labels (1.8.8 keys); {} for older keys."""
-    out = {}
-    for row in design.get("crosswalk_rows", []):
-        shown, internal, rep = row.get("Review ID shown"), row.get("Review ID"), row.get("Report ID shown")
-        if shown and internal and (not rep or rep == shown) and norm_token(row.get(ROW_CHECK)):
-            out[norm_id(shown)] = norm_token(row.get(ROW_CHECK))
-    return out
+def review_tokens(design, copy_id):
+    """{normalised review code: row check code} of one reviewer copy (1.8.8 keys); {} if the key has no such copy."""
+    return dict((design.get("copies") or {}).get(str(copy_id or ""), {}).get("tokens", {}))
 
 
 def workbook_rows(header, rows, id_col):
@@ -428,7 +437,26 @@ def read_review_workbook(path, sheet=None):
         raise ValueError("the label sheet has no 'Review ID' column")
     pairs = workbook_rows(header, rows[1:], REVIEW_ID)
     return {"Design ID": str(about.get("Design ID") or ""), MAPPING_DIGEST: str(about.get(MAPPING_DIGEST) or ""),
-            ROW_INTEGRITY: str(about.get(ROW_INTEGRITY) or ""), "ids": [a for a, _ in pairs], "rows": pairs}
+            ROW_INTEGRITY: str(about.get(ROW_INTEGRITY) or ""), COPY_ID: str(about.get(COPY_ID) or ""),
+            REVIEWER: str(about.get(REVIEWER) or ""), "ids": [a for a, _ in pairs], "rows": pairs}
+
+
+def duplicate_submission(first, second):
+    """Why the second reviewer's workbook cannot be counted as an independent second review of the first (1.8.8
+    F2), or "" if it can. Identical labels from two different reviewer copies are allowed (real agreement); the
+    same file, the same reviewer copy or the same named reviewer is not."""
+    a, b = first.get("sha256") or "", second.get("sha256") or ""
+    if a and a == b:
+        return ("The same file was chosen for both reviewers (identical contents). A second review must be a "
+                "different reviewer's own workbook; agreement would otherwise be counted as perfect.")
+    ca, cb = str(first.get(COPY_ID) or ""), str(second.get(COPY_ID) or "")
+    if ca and ca == cb:
+        return (f"Both workbooks are the same reviewer copy ({ca}). Each reviewer must label their own copy, "
+                "exported for them by name.")
+    ra, rb = str(first.get(REVIEWER) or "").strip(), str(second.get(REVIEWER) or "").strip()
+    if ra and rb and ra.casefold() == rb.casefold():
+        return f"Both workbooks belong to the same reviewer ({ra})."
+    return ""
 
 
 class KeyMismatchError(ValueError):
@@ -445,7 +473,7 @@ def _sha(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:24].upper()
 
 
-def mapping_digest(design_id, fingerprint, unit, rows) -> str:
+def mapping_digest(design_id, fingerprint, unit, rows, copies=None) -> str:
     """SHA-256 over the design identity and the review-code mapping (code shown -> internal review ID, report code
     -> report). Written to BOTH the reviewer workbook (About) and the key file. Order-independent.
     Threat model: detects an accidental mismatch (key of another project, cohort or design; edited or truncated
@@ -455,7 +483,12 @@ def mapping_digest(design_id, fingerprint, unit, rows) -> str:
     m = sorted([str(r.get("Review ID shown") or ""), str(r.get("Review ID") or ""), str(r.get("Report ID shown") or ""),
                 str(r.get("Report") or "")] + ([norm_token(r.get(ROW_CHECK))] if norm_token(r.get(ROW_CHECK)) else [])
                for r in rows)
-    return _sha({"design": str(design_id), "fingerprint": str(fingerprint), "unit": str(unit), "mapping": m})
+    payload = {"design": str(design_id), "fingerprint": str(fingerprint), "unit": str(unit), "mapping": m}
+    if copies:          # 1.8.8 F2: every reviewer copy (its ID, reviewer and row check codes) is part of the mapping
+        payload["copies"] = sorted([str(c.get(COPY_ID) or ""), str(c.get(REVIEWER) or ""),
+                                    norm_id(c.get("Review ID shown") or ""), norm_token(c.get(ROW_CHECK))]
+                                   for c in copies)
+    return _sha(payload)
 
 
 def design_digest(design) -> str:
@@ -501,7 +534,8 @@ def translate_verified(labels, design, workbook):
     if not key_digest or not rows:
         raise KeyMismatchError("The key file has no mapping provenance (Mapping digest / Crosswalk): it is not the "
                                "key of this reviewer workbook, or it was made by an older version.")
-    if mapping_digest(design.get("Design ID"), design.get("Cohort fingerprint"), design.get("Unit"), rows) != key_digest:
+    if mapping_digest(design.get("Design ID"), design.get("Cohort fingerprint"), design.get("Unit"), rows,
+                      design.get("copies_rows")) != key_digest:
         raise KeyMismatchError("The key file's crosswalk or design identity was changed after export (its mapping "
                                "digest no longer matches its contents). Use the original key file.")
     if str(workbook.get("Design ID") or "") != str(design.get("Design ID") or ""):
@@ -541,11 +575,20 @@ def _check_row_integrity(design, workbook, codes):
     """1.8.8 row integrity: every row of the label sheet must carry the (Review ID, row check) pair the key file
     recorded for it, each exactly once, so that the label and notes read from that row belong to that unit.
     Keys with a mapping digest but no row checks (1.8.6 / 1.8.7) are refused: re-export (no weaker fallback)."""
-    tokens = review_tokens(design)
-    if not tokens or str(design.get(ROW_INTEGRITY) or "") != ROW_INTEGRITY_VERSION:
+    if not design.get("copies") or str(design.get(ROW_INTEGRITY) or "") != ROW_INTEGRITY_VERSION:
         raise KeyMismatchError("This review package was made before Accio 1.8.8 and has no row-integrity check, so it "
                                "cannot be proven that each label is still on its own patient's row. No labels were "
                                "imported. Export a new review package with this version and have it reviewed again.")
+    copy_id = str(workbook.get(COPY_ID) or "")
+    if not copy_id:
+        raise KeyMismatchError(ROW_REFUSAL.format(detail=" (the workbook's About sheet has no reviewer copy ID)"))
+    if copy_id not in design["copies"]:
+        raise KeyMismatchError("This reviewer workbook is not one of the reviewer copies recorded in the key file "
+                               f"(copy {copy_id}). No labels were imported. Use the key file saved with it.")
+    if str(workbook.get(REVIEWER) or "") != str(design["copies"][copy_id].get(REVIEWER) or ""):
+        raise KeyMismatchError("The reviewer named on the workbook's About sheet was changed after export. No labels "
+                               "were imported. Use the reviewer's original workbook.")
+    tokens = review_tokens(design, copy_id)
     if set(tokens) != set(codes):
         raise KeyMismatchError("The key file does not hold a row check code for every review unit; use the original "
                                "key file.")

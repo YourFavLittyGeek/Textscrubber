@@ -174,7 +174,9 @@ def _read(path):
 
 def _load_both(tmp_path, monkeypatch, a1, a2, other_design=False, reverse=False):
     res = cohort()
-    s, d, w, k = export(tmp_path, res, ["a1", "b1", "c1", "e1", "n1"], "R.xlsx")
+    from accio.export import reviewer_paths                  # 1.8.8 F2: each reviewer labels their own copy
+    s, d, w, k = export(tmp_path, res, ["a1", "b1", "c1", "e1", "n1"], "R.xlsx", reviewers=["R1", "R2"])
+    w2 = reviewer_paths(tmp_path / "R.xlsx", ["R1", "R2"])[1]
     codes = sorted(read_design(k)["crosswalk"])
     msgs = []
     app = _app(monkeypatch, res, msgs)
@@ -184,7 +186,7 @@ def _load_both(tmp_path, monkeypatch, a1, a2, other_design=False, reverse=False)
     s1, i1 = _read(f1)
     app._labels_loaded(s1["labels"], REVIEW_ID, 0, DESIGN_ACCIO, i1["Design ID"], workbook=i1, states=s1)
     assert [m[0] for m in msgs if m[0] == "showerror"] == []
-    src2 = w
+    src2 = w2
     if other_design:
         _s2, _d2, src2, _k2 = export(tmp_path, res, ["a1", "b1", "c1", "e1", "n1"], "OTHER.xlsx")
     f2 = _fill(src2, tmp_path / "r2.xlsx", {c.upper(): x for c, x in zip(codes, a2)}, reverse=reverse)
@@ -224,13 +226,15 @@ def test_gui_second_reviewer_from_other_design_refused(tmp_path, monkeypatch):
 
 def test_gui_second_reviewer_edited_ids_refused(tmp_path, monkeypatch):
     res = cohort()
-    s, d, w, k = export(tmp_path, res, ["a1", "b1"], "R.xlsx")
+    from accio.export import reviewer_paths
+    s, d, w, k = export(tmp_path, res, ["a1", "b1"], "R.xlsx", reviewers=["R1", "R2"])
+    w2 = reviewer_paths(tmp_path / "R.xlsx", ["R1", "R2"])[1]
     msgs = []
     app = _app(monkeypatch, res, msgs)
     monkeypatch.setattr(_gui().filedialog, "askopenfilename", lambda **kw: str(k))
     s1, i1 = _read(_fill(w, tmp_path / "r1.xlsx", {"RV-0001": "P", "RV-0002": "N"}))
     app._labels_loaded(s1["labels"], REVIEW_ID, 0, DESIGN_ACCIO, i1["Design ID"], workbook=i1, states=s1)
-    s2, i2 = _read(_fill(w, tmp_path / "r2.xlsx", {"RV-0001": "P", "RV-0002": "N"}))
+    s2, i2 = _read(_fill(w2, tmp_path / "r2.xlsx", {"RV-0001": "P", "RV-0002": "N"}))
     for bad in ({**i2, "ids": ["RV-0001", "RV-0001"]}, {**i2, "ids": ["RV-0001", "RV-0009"]}):
         msgs.clear()
         app._rater2_loaded(s2["labels"], REVIEW_ID, 0, DESIGN_ACCIO, i2["Design ID"], workbook=bad, states=s2)

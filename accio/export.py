@@ -687,7 +687,7 @@ class ReviewExportIncomplete(ReviewExportError):
 
 
 def export_review(sample, path, design=None, results=None, policy=None, *, profile=None, pseudonymous=True,
-                  deid=False, overwrite=False, key_path=None):
+                  deid=False, overwrite=False, key_path=None, reviewers=None):
     """Blinded review workbook plus a separate key file. Nothing from Accio's answer is written to the workbook.
 
     Patient-level samples (1.8.4) list EVERY eligible report of each sampled patient and take one patient-level
@@ -703,16 +703,17 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     from .dates import date_key
     from .eligibility import POLICY_TEXT, eligible
     import copy
-    from .research import (DESIGN_DIGEST, MAPPING_DIGEST, ROW_CHECK, ROW_CHECK_COL, ROW_INTEGRITY,
+    from .research import (COPY_ID, DESIGN_DIGEST, MAPPING_DIGEST, REVIEWER, ROW_CHECK, ROW_CHECK_COL, ROW_INTEGRITY,
                            ROW_INTEGRITY_VERSION, cohort_fingerprint, design_digest, mapping_digest, new_row_tokens,
                            patient_key, review_id)
     if not design:
         raise ReviewExportError("A review workbook needs the sampling design (sampling_design()).")
-    dest_wb = Path(path)
+    names = reviewer_names(reviewers)
+    dests = reviewer_paths(path, names)
     dest_key = Path(key_path) if key_path else key_path_for(path)
-    if dest_key.resolve() == dest_wb.resolve():
+    if dest_key.resolve() in {d.resolve() for d in dests}:
         raise ReviewExportError("The key file and the reviewer workbook cannot be the same file.")
-    existing = [x for x in (dest_wb, dest_key) if x.exists()]
+    existing = [x for x in (*dests, dest_key) if x.exists()]
     if existing and not overwrite:
         raise ReviewExportError("Not overwritten without permission: " + ", ".join(f"“{x.name}”" for x in existing)
                                 + " already exist(s). Choose another name, or allow replacing both files.")
@@ -784,7 +785,12 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
     def rcode(i):
         return f"RV-{i:04d}" if pseudonymous else None
     crosswalk = []
-    tokens = new_row_tokens(len(sample))     # 1.8.8 row integrity: one random check code per review row
+    # 1.8.8: one workbook per named reviewer (F2), each with its own copy ID and its own random row check code per
+    # review row (F1). The key records every copy; the same copy can therefore never be counted as two reviewers.
+    import uuid
+    copies = [(uuid.uuid4().hex[:12].upper(), name, new_row_tokens(len(sample))) for name in names]
+    tokens = copies[0][2]
+    shown_ids = []
     design[ROW_INTEGRITY] = ROW_INTEGRITY_VERSION
     wb = Workbook()
     ws = wb.active
@@ -801,8 +807,9 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
             valid = sorted(k[:10] for k in keys if k)
             shown_id = rcode(i) or review_id(r, unit)
             tok = tokens[i - 1]
+            shown_ids.append(shown_id)
             crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
-                              "MRN": r.meta.get("MRN", ""), "Report ID shown": "", "Report": "", ROW_CHECK: tok})
+                              "MRN": r.meta.get("MRN", ""), "Report ID shown": "", "Report": ""})
             _append(ws, [i, shown_id] + ([] if pseudonymous else [r.meta.get("MRN", "")]) + [
                 len(reps), valid[0] if valid else "", valid[-1] if valid else "", sum(1 for k in keys if not k),
                 "", "", tok])
@@ -833,10 +840,10 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         for i, r in enumerate(sample, 1):
             shown_id = rcode(i) or review_id(r, unit)
             tok = tokens[i - 1]
+            shown_ids.append(shown_id)
             crosswalk.append({"Review ID shown": shown_id, "Review ID": review_id(r, unit),
                               "MRN": r.meta.get("MRN", ""), "Report ID shown": shown_id,
-                              "Report": review_id(r, "report"), "Accession": r.meta.get("Accession", ""),
-                              ROW_CHECK: tok})
+                              "Report": review_id(r, "report"), "Accession": r.meta.get("Accession", "")})
             k = date_key(r.meta.get("Report date", ""))
             _append(ws, [i, shown_id] + ([] if pseudonymous else [r.meta.get("MRN", ""), r.meta.get("Accession", "")])
                     + [k[:10] if k else "", text_of(r)[:MAX_CELL], "", "", tok])
@@ -861,10 +868,16 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         _append(pr, row)
         for c in pr[pr._current_row]:
             c.alignment = Alignment(vertical="top", wrap_text=True)
-    design[MAPPING_DIGEST] = mapping_digest(design["Design ID"], design.get("Cohort fingerprint"), unit, crosswalk)
+    copy_rows = [{COPY_ID: cid, "Copy #": n, REVIEWER: name, "Review ID shown": sid, ROW_CHECK: t}
+                 for n, (cid, name, toks) in enumerate(copies, 1) for sid, t in zip(shown_ids, toks)]
+    design["Reviewer copies"] = "; ".join(f"{cid} = {name}" for cid, name, _t in copies)
+    design[MAPPING_DIGEST] = mapping_digest(design["Design ID"], design.get("Cohort fingerprint"), unit, crosswalk,
+                                            copy_rows)
     ab = wb.create_sheet("About")
     _append(ab, ["Design ID", design["Design ID"]])
     _append(ab, [MAPPING_DIGEST, design[MAPPING_DIGEST]])
+    _append(ab, [COPY_ID, copies[0][0]])
+    _append(ab, [REVIEWER, copies[0][1]])
     _append(ab, ["Match labels on", "Review ID + row check"])
     _append(ab, [ROW_INTEGRITY, ROW_INTEGRITY_VERSION])
     _append(ab, ["Privacy", ("Automated rule-based redaction was applied to the report text. " if deid else
@@ -889,11 +902,15 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         _append(key, [i, rcode(i) or review_id(r, unit), review_id(r, unit), r.meta.get("MRN", ""),
                       r.meta.get("Accession", ""), r.classification, r.score, review_id(r, "report"), shown_n])
     cw = kb.create_sheet("Crosswalk")
-    _header(cw, ["Review ID shown", "Review ID", "MRN", "Report ID shown", "Report", "Accession", ROW_CHECK],
-            [14, 26, 16, 16, 30, 16, 14])
+    _header(cw, ["Review ID shown", "Review ID", "MRN", "Report ID shown", "Report", "Accession"],
+            [14, 26, 16, 16, 30, 16])
     for row in crosswalk:
         _append(cw, [row.get(k, "") for k in ("Review ID shown", "Review ID", "MRN", "Report ID shown", "Report",
-                                               "Accession", ROW_CHECK)])
+                                               "Accession")])
+    rc = kb.create_sheet("Reviewer copies")
+    _header(rc, [COPY_ID, "Copy #", REVIEWER, "Review ID shown", ROW_CHECK], [18, 8, 24, 16, 14])
+    for row in copy_rows:
+        _append(rc, [row[k] for k in (COPY_ID, "Copy #", REVIEWER, "Review ID shown", ROW_CHECK)])
     pv = kb.create_sheet("Privacy review")
     _header(pv, ["Review ID / Report ID shown", "Category", "Text around it (as shown to the reviewer)"], [22, 22, 100])
     for row in privacy_rows:
@@ -914,7 +931,59 @@ def export_review(sample, path, design=None, results=None, policy=None, *, profi
         _append(ds, ["Sampled review ID", rid])
     expect = {"Design ID": design["Design ID"], "Cohort fingerprint": design.get("Cohort fingerprint"),
               MAPPING_DIGEST: design[MAPPING_DIGEST], "units": len(sample)}
-    return _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite)
+    return _write_review_pair(_reviewer_savers(wb, ws.title, copies, dests), kb, dest_key, expect, overwrite)
+
+
+def reviewer_names(reviewers):
+    """Named reviewers, one workbook each (1.8.8 F2). Names must be non-empty and distinct (case-insensitive)."""
+    names = [str(n).strip() for n in (reviewers or ["Reviewer 1"])]
+    if not names or any(not n for n in names):
+        raise ReviewExportError("Every reviewer needs a name or initials.")
+    if len({n.casefold() for n in names}) != len(names):
+        raise ReviewExportError("Two reviewers have the same name; each reviewer copy must be distinct.")
+    if any(len(n) > 60 or any(c in n for c in '\\/:*?"<>|') for n in names):
+        raise ReviewExportError('Reviewer names cannot contain \\ / : * ? " < > | or be longer than 60 characters.')
+    return names
+
+
+def reviewer_paths(path, names):
+    """One workbook path per reviewer: the chosen name for a single reviewer, else '<name> - <reviewer>.xlsx'."""
+    p = Path(path)
+    if len(names) == 1:
+        return [p]
+    return [p.with_name(f"{p.stem} - {n}{p.suffix or '.xlsx'}") for n in names]
+
+
+def _reviewer_savers(wb, sheet, copies, dests):
+    """(destination, writer) per reviewer copy; only _write_review_pair calls the writers, inside the transaction."""
+    from .research import COPY_ID, REVIEWER
+    savers = [(dests[0], wb.save)]
+    if len(copies) > 1:
+        import io
+        buf = io.BytesIO()
+        wb.save(buf)                     # in memory only: the copies are built from it
+        for (cid, name, toks), dest in zip(copies[1:], dests[1:]):
+            savers.append((dest, _copy_saver(buf.getvalue(), sheet, cid, name, toks, COPY_ID, REVIEWER)))
+    return savers
+
+
+def _copy_saver(data, sheet, cid, name, toks, copy_key, reviewer_key):
+    """Writer for a further reviewer copy: the first copy with its own copy ID, reviewer and row check codes."""
+    def save(dest):
+        import io
+        from openpyxl import load_workbook
+        wb2 = load_workbook(io.BytesIO(data))
+        ws2 = wb2[sheet]
+        col = ws2.max_column
+        for i, t in enumerate(toks, 2):
+            ws2.cell(row=i, column=col).value = t
+        for row in wb2["About"].iter_rows(min_col=1, max_col=2):
+            if row[0].value == copy_key:
+                row[1].value = cid
+            elif row[0].value == reviewer_key:
+                row[1].value = name
+        wb2.save(dest)
+    return save
 
 
 def review_privacy_preview(sample, results, policy, unit, deid=False):
@@ -965,7 +1034,7 @@ def _check_review_pair(wb_path, key_path, expect):
         problems.append("cohort fingerprint")
     if (str(about.get(MAPPING_DIGEST)) != expect[MAPPING_DIGEST] or d.get(MAPPING_DIGEST) != expect[MAPPING_DIGEST]
             or mapping_digest(d.get("Design ID"), d.get("Cohort fingerprint"), d.get("Unit"),
-                              d.get("crosswalk_rows", [])) != expect[MAPPING_DIGEST]):
+                              d.get("crosswalk_rows", []), d.get("copies_rows")) != expect[MAPPING_DIGEST]):
         problems.append("mapping digest")
     if not problems:
         from .research import KeyMismatchError, translate_verified
@@ -980,7 +1049,7 @@ def _check_review_pair(wb_path, key_path, expect):
                                 + ", ".join(problems) + "); nothing was published.")
 
 
-def _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite):
+def _write_review_pair(savers, kb, dest_key, expect, overwrite):
     """Publish the workbook and key as one checked pair (1.8.8, F5). Both are written into a transaction folder in
     Accio's protected area (transact.py) - never into the destination folder - and checked as a pair. Existing
     files are moved into that folder (not deleted), the new files are copied next to their destination under a
@@ -990,18 +1059,22 @@ def _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite):
     from .transact import Transaction
     try:
         dest_key.parent.mkdir(parents=True, exist_ok=True)
-        tx = Transaction("review export", {"workbook": dest_wb, "key": dest_key})
+        roles = {("workbook" if i == 0 else f"workbook-{i + 1}"): d for i, (d, _s) in enumerate(savers)}
+        tx = Transaction("review export", {**roles, "key": dest_key})
     except OSError as e:
         raise ReviewExportError(f"Cannot prepare the export ({type(e).__name__}: {e}); nothing was written.") from e
     try:
         try:
-            wb.save(tx.new_path("workbook"))
+            for role, (_d, save) in zip(roles, savers):
+                save(tx.new_path(role))
             kb.save(tx.new_path("key"))
         except OSError as e:
             raise ReviewExportError(f"Writing the files failed ({type(e).__name__}: {e}); nothing was published "
                                     "and existing files were not touched.") from e
         tx.generated()
-        _check_review_pair(tx.new_path("workbook"), tx.new_path("key"), expect)
+        _check_copies_distinct([tx.new_path(r) for r in roles])
+        for role in roles:
+            _check_review_pair(tx.new_path(role), tx.new_path("key"), expect)
         tx.set_state("validated")
         try:
             tx.preserve_originals(overwrite)
@@ -1011,7 +1084,8 @@ def _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite):
         except OSError as e:
             raise ReviewExportError(f"Publishing the files failed ({type(e).__name__}: {e}); nothing was changed "
                                     "(any previous files were restored).") from e
-        _check_review_pair(dest_wb, dest_key, expect)
+        for d in roles.values():
+            _check_review_pair(d, dest_key, expect)
     except BaseException as e:
         tx.journal["errors"].append(f"{type(e).__name__}: {e}")
         problems = tx.rollback()
@@ -1026,9 +1100,25 @@ def _write_review_pair(wb, kb, dest_wb, dest_key, expect, overwrite):
                 raise ReviewExportError(f"{e}\n\n{err}") from e
         raise
     info = tx.finish()
-    res = ExportResult((dest_wb, dest_key))
+    res = ExportResult((savers[0][0], dest_key))
     res.txid, res.previous_dir, res.cleanup_error = tx.txid, info["previous_dir"], info["cleanup_error"]
+    res.workbooks = [d for d, _s in savers]
     return res
+
+
+def _check_copies_distinct(paths):
+    """Every reviewer copy must have its own copy ID and its own row check codes."""
+    from .research import COPY_ID, norm_token
+    seen_ids, seen_tok = set(), set()
+    for p in paths:
+        info = read_review_workbook(p)
+        if not info[COPY_ID] or info[COPY_ID] in seen_ids:
+            raise ReviewExportError("Two reviewer copies share a copy ID; nothing was published.")
+        seen_ids.add(info[COPY_ID])
+        toks = {norm_token(t) for _a, t in info["rows"]}
+        if toks & seen_tok:
+            raise ReviewExportError("Two reviewer copies share row check codes; nothing was published.")
+        seen_tok |= toks
 
 
 def verify_published_pair(destinations):
@@ -1042,9 +1132,11 @@ def verify_published_pair(destinations):
         n = sum(1 for r in kb["Accio key"].iter_rows(min_row=2, values_only=True) if r and r[0] is not None)
     finally:
         kb.close()
-    _check_review_pair(Path(destinations["workbook"]), Path(destinations["key"]),
-                       {"Design ID": d.get("Design ID"), "Cohort fingerprint": d.get("Cohort fingerprint"),
-                        MAPPING_DIGEST: d.get(MAPPING_DIGEST), "units": n})
+    for role, dest in destinations.items():
+        if role.startswith("workbook"):
+            _check_review_pair(Path(dest), Path(destinations["key"]),
+                               {"Design ID": d.get("Design ID"), "Cohort fingerprint": d.get("Cohort fingerprint"),
+                                MAPPING_DIGEST: d.get(MAPPING_DIGEST), "units": n})
 
 
 def _study_summary(wb, results, profile, prows, mrows, frows, removed, flow, deid, stable_pct, policy=None):

@@ -214,6 +214,11 @@ def _app(monkeypatch, res, msgs):
     monkeypatch.setattr(g, "open_path", lambda p: msgs.append(("open", p)))
     monkeypatch.setattr(g.messagebox, "askyesno", lambda *a, **k: True)     # 1.8.7: privacy review confirmed
     monkeypatch.setattr(g, "run_options", lambda: {})
+    # 1.8.8: the reviewer-name prompt is answered with one reviewer; settings stay in memory (never the real profile)
+    monkeypatch.setattr(g.simpledialog, "askstring", lambda *a, **k: "Reviewer 1")
+    store = {}
+    monkeypatch.setattr(g, "load_settings", lambda: dict(store))
+    monkeypatch.setattr(g, "save_settings", lambda **kw: store.update(kw))
     return app
 
 

@@ -1,0 +1,2 @@
+Accio 1.8.7 tree: Textscrubber
+Second reviewer REFUSED: ["The same file was chosen for both reviewers (identical contents). A second review must be a different reviewer's own workbook; agreement would otherwise be counted as perfect."]

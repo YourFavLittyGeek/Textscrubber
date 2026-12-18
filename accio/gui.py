@@ -12,14 +12,14 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import customtkinter as ctk
 
 from . import __version__
 from .engine import F_HISTORICAL, F_HISTORY_SECTION, F_PROBABLE, F_UNCERTAIN, Profile, analyze, analyze_many
 from .export import (ReviewExportError, ReviewExportIncomplete, export, export_adjudication, export_review,
-                     export_validation, key_path_for, review_privacy_preview)
+                     export_validation, key_path_for, review_privacy_preview, reviewer_names, reviewer_paths)
 from .pipeline import guard_incomplete, prepare_reports
 from .transact import key_location_warnings, list_incomplete, recover
 from .research import (DESIGNS, collect_label_states, inter_rater, label_column_problem, learn_weights, parse_label,
@@ -161,6 +161,13 @@ def profiles_dir() -> Path:
             if not (d / f.name).exists():
                 shutil.copy(f, d / f.name)
     return d
+
+
+def _file_sha(path):
+    try:
+        return sha256_file(path)
+    except OSError:
+        return ""
 
 
 def load_settings() -> dict:
@@ -986,9 +993,10 @@ class LabelsDialog(ctk.CTkToplevel):
         self.key.set("Review ID" if rid else "MRN" if mrn else ("Accession" if acc else "MRN"))
         self.id_col.set(rid or mrn or acc or (self.header[0] if self.header else ""))
         self.design_id, self.mapping_digest, self.row_integrity = "", "", ""
+        self.copy_id, self.reviewer = "", ""
         try:                                  # Design ID written by Accio's review sample ("About" sheet)
             from openpyxl import load_workbook
-            from .research import MAPPING_DIGEST, ROW_INTEGRITY
+            from .research import COPY_ID, MAPPING_DIGEST, REVIEWER, ROW_INTEGRITY
             wb = load_workbook(self.path, read_only=True)
             try:
                 if "About" in wb.sheetnames:
@@ -999,6 +1007,10 @@ class LabelsDialog(ctk.CTkToplevel):
                             self.mapping_digest = str(row[1])
                         elif row and row[0] == ROW_INTEGRITY:
                             self.row_integrity = str(row[1])
+                        elif row and row[0] == COPY_ID:
+                            self.copy_id = str(row[1] or "")
+                        elif row and row[0] == REVIEWER:
+                            self.reviewer = str(row[1] or "")
             finally:
                 wb.close()                    # read-only workbooks keep the file open on Windows
         except Exception:                     # CSV or another workbook: no design id
@@ -1031,7 +1043,7 @@ class LabelsDialog(ctk.CTkToplevel):
         version, (Review ID, row check) of EVERY row of the chosen sheet (labelled or not; 1.8.8) and the
         reviewer's notes by ID (used only after the rows are verified)."""
         from .ingest import _fmt
-        from .research import MAPPING_DIGEST, ROW_INTEGRITY, norm_id, workbook_rows
+        from .research import COPY_ID, MAPPING_DIGEST, REVIEWER, ROW_INTEGRITY, norm_id, workbook_rows
         ii = self.header.index(self.id_col.get())
         low = [h.lower() for h in self.header]
         ni = next((i for i, h in enumerate(low) if h == "reviewer notes"), None)
@@ -1040,7 +1052,9 @@ class LabelsDialog(ctk.CTkToplevel):
         notes = {norm_id(_fmt(r[ii])): _fmt(r[ni]) for r in self.rows
                  if ni is not None and ii < len(r) and ni < len(r) and r[ii] not in (None, "") and r[ni]}
         return {"Design ID": self.design_id, MAPPING_DIGEST: getattr(self, "mapping_digest", ""), "ids": ids,
-                "rows": rows, ROW_INTEGRITY: self.__dict__.get("row_integrity", ""), "notes": notes}
+                "rows": rows, ROW_INTEGRITY: self.__dict__.get("row_integrity", ""), "notes": notes,
+                COPY_ID: self.__dict__.get("copy_id", ""), REVIEWER: self.__dict__.get("reviewer", ""),
+                "sha256": _file_sha(self.path)}
 
     def _count(self):
         labels, unknown = self._collect()
@@ -1881,6 +1895,18 @@ class AccioApp(ctk.CTk):
                 "sheet) so that you can inspect it BEFORE sharing the workbook. The workbook is pseudonymised, not "
                 "certified de-identified.\n\nCreate the review sample?"):
             return
+        given = simpledialog.askstring(
+            APP_NAME, "Who will review? Names or initials, separated by commas.\nEach reviewer gets their OWN "
+            "workbook (a second review must never be a copy of the first).",
+            initialvalue=load_settings().get("reviewers") or "Reviewer 1", parent=self)
+        if given is None:
+            return
+        try:
+            names = reviewer_names([x for x in given.split(",") if x.strip()] or [""])
+        except ReviewExportError as e:
+            return messagebox.showerror(APP_NAME, f"The review sample was NOT created.\n\n{e}")
+        save_settings(reviewers=", ".join(names))
+        wbs = reviewer_paths(p, names)
         kdir = load_settings().get("key_dir") or None
         kp = key_path_for(p, kdir)
         warn = key_location_warnings(kp, p)
@@ -1889,7 +1915,7 @@ class AccioApp(ctk.CTk):
                 + "\n\nThe key file links review codes to MRNs. Choose another keys folder in Settings, or press Yes "
                 "to save it there anyway."):
             return
-        existing = [x.name for x in (Path(p), kp) if x.exists()]
+        existing = [x.name for x in (*wbs, kp) if x.exists()]
         if existing and not messagebox.askyesno(
                 APP_NAME, "These files already exist:\n\n• " + "\n• ".join(existing) + "\n\nReplace BOTH? An "
                 "existing key file is the only link between review codes and patients for any workbook already sent "
@@ -1899,7 +1925,7 @@ class AccioApp(ctk.CTk):
         try:
             out = export_review(sample, p, design, self.results, self._policy(),
                                 profile=self.current_profile(), deid=deid,
-                                overwrite=bool(existing), key_path=kp)
+                                overwrite=bool(existing), key_path=kp, reviewers=names)
             _p, key_path = out
         except PermissionError:
             return messagebox.showerror(APP_NAME, "Cannot write the file — is it open in Excel?")
@@ -1917,6 +1943,8 @@ class AccioApp(ctk.CTk):
         if getattr(out, "cleanup_error", None):
             messagebox.showwarning(APP_NAME, "The review sample was saved, but clean-up failed:\n\n"
                                    + out.cleanup_error)
+        if len(wbs) > 1:
+            extra = "\n\nOne workbook per reviewer:\n" + "\n".join(f"• {w.name}" for w in wbs) + extra
         messagebox.showinfo(APP_NAME, f"Review sample of {len(sample)} {unit} saved.\n\n"
                                       f"Accio's own answers (the key file) were saved separately to\n“{key_path}”"
                                       " — keep that file away from the reviewer." + extra + "\n\n"
@@ -1925,7 +1953,7 @@ class AccioApp(ctk.CTk):
                                       "label (1 / 0 / I).\n\n"
                                       "Give it to the expert reviewer. When the label column is filled,\n"
                                       "come back here and press “Load labels…”.")
-        open_path(p)
+        open_path(p if len(wbs) == 1 else str(wbs[0].parent))
 
     def load_labels(self):
         if not self.results:
@@ -2058,7 +2086,8 @@ class AccioApp(ctk.CTk):
     def _rater2_loaded(self, labels, key, unknown, design="Unknown", design_id="", workbook=None, states=None):
         """Second reviewer: accepted only through the same verified identity path as reviewer 1 (same key file,
         same Design ID and review mapping), compared over the design's review units by internal ID."""
-        from .research import (KeyMismatchError, MAPPING_DIGEST, norm_id, rater_agreement, translate_states)
+        from .research import (KeyMismatchError, MAPPING_DIGEST, duplicate_submission, norm_id, rater_agreement,
+                               translate_states)
         r1 = self.__dict__.get("rater1")
 
         def refuse(why):
@@ -2075,6 +2104,9 @@ class AccioApp(ctk.CTk):
         if r1["coded"] != coded2:
             return refuse("One workbook shows review codes and the other does not: they are not two copies of "
                           "the same review sample.")
+        why = duplicate_submission(r1.get("workbook") or {}, workbook)
+        if why:
+            return refuse(why)
         if (r1["design_id"] or design_id) and design_id != r1["design_id"]:
             return refuse(f"The second workbook belongs to design {design_id or '(none)'}, the first to "
                           f"{r1['design_id'] or '(none)'}.")

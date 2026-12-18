@@ -31,6 +31,16 @@ def _pair(tmp_path, name="R.xlsx"):
     return res, w, k
 
 
+def _pair2(tmp_path, name="R.xlsx"):
+    """1.8.8 F2: one review sample, two named reviewer copies (each reviewer labels their own workbook)."""
+    from accio.export import reviewer_paths
+    res = cohort()
+    s, d = design_for(res, PICKS)
+    _w, k = export_review(s, tmp_path / name, d, res, POL, reviewers=["R1", "R2"])
+    w1, w2 = reviewer_paths(tmp_path / name, ["R1", "R2"])
+    return res, w1, w2, k
+
+
 def _cols(ws):
     h = [c.value for c in ws[1]]
     return (h.index("Review ID"), h.index(next(x for x in h if str(x).startswith("Patient-level"))),
@@ -303,19 +313,19 @@ def test_gui_reviewer1_whole_row_sort_loads_exact_labels(tmp_path, monkeypatch):
 
 
 def test_gui_reviewer2_id_only_sort_refused_comparison_unchanged(tmp_path, monkeypatch):
-    res, w, k = _pair(tmp_path)
+    res, w, w2, k = _pair2(tmp_path)
     r1 = _reviewed(w, k, tmp_path / "r1.xlsx")
-    r2 = _edit(_reviewed(w, k, tmp_path / "r2.xlsx"), _ids_only_sorted)
+    r2 = _edit(_reviewed(w2, k, tmp_path / "r2.xlsx"), _ids_only_sorted)
     app, msgs = _gui_load(tmp_path, monkeypatch, r1, r2, k, res)
     errs = [m for m in msgs if m[0] == "showerror"]
     assert errs and "do not match" in errs[0][1] and "inter_rater" not in app.val
 
 
 def test_gui_reviewer2_whole_row_sort_compared_per_patient(tmp_path, monkeypatch):
-    res, w, k = _pair(tmp_path)
+    res, w, w2, k = _pair2(tmp_path)
     r1 = _reviewed(w, k, tmp_path / "r1.xlsx")
     t2 = {**TRUTH, "M444": "N"}                       # one real disagreement, on M444 only
-    r2 = _reviewed(w, k, tmp_path / "r2.xlsx", t2)
+    r2 = _reviewed(w2, k, tmp_path / "r2.xlsx", t2)
 
     _edit(r2, _sort_rows)
     app, msgs = _gui_load(tmp_path, monkeypatch, r1, r2, k, res)
