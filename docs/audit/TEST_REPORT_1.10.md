@@ -27,6 +27,21 @@ not authorised yet.
 | Installer `Accio-Web-Setup-1.10.0.exe` (`installer-web.iss`), CI steps | Written; **not run** | needs a push to run in Windows CI |
 | Documentation | Done | `docs/INSTALL.md`, `WEB_USER_GUIDE.md`, `DESKTOP_VS_WEB.md`, `DATA_AND_PRIVACY.md`, `WEB_SECURITY.md`, `RESEARCH_WORKFLOW.md`, `CORRECTIONS_AND_PROVENANCE.md`, `KNOWN_LIMITATIONS.md`, `WEB_ARCHITECTURE.md`, `CHANGELOG.md`, README |
 
+## 2a. Windows CI (GitHub Actions, windows-latest), run 50301861223, commit `27788b1`
+All steps passed:
+- frontend type check, component tests and build;
+- lint, the full test suite and the desktop end-to-end test through the real window;
+- the browser end-to-end test against the real Accio Web server;
+- version consistency;
+- builds of `Accio.exe`, `Accio Web.exe` and both installers;
+- frozen self-tests of both programs;
+- for each program: silent install, a self-test of the installed program, and silent uninstall.
+
+The installers are in the *Accio-Windows* artifact.
+
+The first run (`bee230e`) failed one test: on the slower Windows runner, the desktop and web runs straddled a minute,
+so the workbook write times differed. The test now ignores write times. No product change was needed.
+
 ## 2. Tests run (final code)
 
 | Suite | Result |
@@ -79,9 +94,8 @@ peak). Upload is a local copy (<0.02 s). Times on a Windows PC will differ.
 
 ## 5. Not verified, deferred, limits
 
-* **Windows**: neither `Accio.exe` nor `Accio Web.exe` 1.10 was built or run on Windows; neither installer was built;
-  silent install, installed self-test and uninstall were not run; no clean-machine test. All of this is prepared in
-  `.github/workflows/build-windows.yml` and runs on the first authorised push of this branch.
+* **Windows**: verified in CI only (section 2a). Not tested by hand on a real user PC or a clean machine outside CI,
+  and the installers are not code-signed.
 * Browsers other than Chromium were not tested.
 * The desktop app does not show or edit manual corrections, cannot combine several inputs in one run, and shows
   timelines in Excel only (it keeps corrections when saving a project). These are Accio Web features in 1.10.

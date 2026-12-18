@@ -1,10 +1,7 @@
 # Known limitations (1.10.0)
 
 ## Verification
-* **The Windows installers and executables of 1.10 have not been built or run yet.** They are built and tested by the
-  GitHub Actions workflow (frozen self-tests, silent install, installed self-test, silent uninstall for both
-  programs), which runs only when the branch is pushed. The push has not been authorised yet. The web program was
-  packaged and its frozen self-test run on Linux only (see the 1.10 test report).
+* Windows builds, installers, frozen self-tests and silent install/uninstall pass in GitHub Actions CI. They have not been tried on a real user PC or a clean machine outside CI.
 * Not tested on a clean Windows machine outside CI, with a corporate proxy, antivirus, or a locked-down browser.
 * The browser end-to-end test runs in Chromium. Edge (Chromium) is expected to behave the same; Firefox and Safari were
   not tested.
