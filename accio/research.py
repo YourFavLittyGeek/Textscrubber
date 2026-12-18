@@ -1307,7 +1307,80 @@ def grouped_cv(X, y, groups, profile, k=5, seed=2026):
             "PPV": m["PPV"][0], "Sensitivity CI": m["Sensitivity"][1:], "Specificity CI": m["Specificity"][1:]}
 
 
-def learn_weights(results, labels, key, profile, policy=DEFAULT_POLICY):
+# --------------------------------------------------------------------------- #
+# Learned-profile provenance (1.8.8, F9)
+# --------------------------------------------------------------------------- #
+PROFILE_PROVENANCE_VERSION = "1"
+
+
+def _patient_salt():
+    """A random per-installation salt in Accio's protected area: patient hashes cannot be reversed or compared
+    with another installation's. Returns (salt, salt id); the salt itself is never written into a profile."""
+    import secrets as _secrets
+    from .transact import _private_dir, data_root
+    p = _private_dir(data_root()) / "patient-hash-salt.txt"
+    if not p.exists():
+        p.write_text(_secrets.token_hex(32), encoding="utf-8")
+    salt = p.read_text(encoding="utf-8").strip()
+    return salt, hashlib.sha256(("id|" + salt).encode()).hexdigest()[:12]
+
+
+def patient_hashes(keys) -> list:
+    salt, _sid = _patient_salt()
+    return sorted({hashlib.sha256((salt + "|" + str(k)).encode("utf-8")).hexdigest()[:24] for k in keys})
+
+
+def learned_provenance(matched, key, policy, profile, label_source, design_id="") -> dict:
+    """What a learned profile records about its training: cohort size, salted patient hashes (no MRN), label
+    source, design, configuration and version. Used to refuse validation on the training patients."""
+    from . import __version__
+    import datetime as _dt
+    _salt, sid = _patient_salt()
+    pk = [patient_key(r) for r, _ in matched]
+    return {"kind": "learned profile", "provenance version": PROFILE_PROVENANCE_VERSION,
+            "created": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "accio version": __version__,
+            "source profile": profile.name, "method": "logistic regression; patient-grouped cross-validation",
+            "label source": label_source or "not recorded", "design id": design_id or "",
+            "labels matched by": key, "duplicate policy": policy,
+            "training reports": len(matched), "training positives": sum(1 for _r, t in matched if t),
+            "training patients": len(set(pk)), "patient hash salt id": sid, "training patient hashes":
+                patient_hashes(pk)}
+
+
+def profile_provenance_status(profile) -> dict:
+    """{"status": "not learned" | "verified" | "unverified", "text": ...} for the validation report."""
+    prov = getattr(profile, "provenance", None) or {}
+    learned = prov.get("kind") == "learned profile"
+    looks_learned = str(getattr(profile, "name", "")).endswith("(learned)") or \
+        "Weights learned" in str(getattr(profile, "description", ""))
+    if learned and prov.get("training patient hashes") is not None:
+        return {"status": "verified", "text": f"Learned profile; training cohort recorded ({prov.get('training patients')}"
+                f" patients, labels: {prov.get('label source')})."}
+    if looks_learned or learned:
+        return {"status": "unverified", "text": "Learned profile made before Accio 1.8.8 (or its provenance is "
+                "missing): its training patients are unknown, so overlap with the validation sample cannot be "
+                "checked. Treat any validation of it as unverified."}
+    return {"status": "not learned", "text": "Profile not learned from labels."}
+
+
+def training_overlap(profile, results, labels, key, policy=DEFAULT_POLICY) -> dict:
+    """How many validation patients were training patients of this learned profile.
+    {"checked": bool, "overlap": n, "validation patients": m, "reason": ...}."""
+    prov = getattr(profile, "provenance", None) or {}
+    hashes = prov.get("training patient hashes")
+    matched = match_labels(results, labels, key, policy)
+    val_keys = {patient_key(r) for r, _ in matched}
+    if hashes is None:
+        return {"checked": False, "overlap": 0, "validation patients": len(val_keys), "reason": "no provenance"}
+    _salt, sid = _patient_salt()
+    if prov.get("patient hash salt id") != sid:
+        return {"checked": False, "overlap": 0, "validation patients": len(val_keys),
+                "reason": "the profile was learned on another Accio installation (different hash salt)"}
+    n = len(set(patient_hashes(val_keys)) & set(hashes))
+    return {"checked": True, "overlap": n, "validation patients": len(val_keys), "reason": ""}
+
+
+def learn_weights(results, labels, key, profile, policy=DEFAULT_POLICY, label_source=None, design_id=""):
     """Fit concept weights on labelled reports; return a suggested profile dict and a summary.
     summary["cv"] is the patient-grouped out-of-fold estimate; the final weights are fitted on all labels and
     their in-sample fit is NOT a validation."""
@@ -1338,4 +1411,5 @@ def learn_weights(results, labels, key, profile, policy=DEFAULT_POLICY):
     d["description"] += (f" Cross-validated ({cv['folds']}-fold by patient): sensitivity {cv['Sensitivity']:.2f}, "
                          f"specificity {cv['Specificity']:.2f} at the Likely threshold."
                          if cv.get("folds") else "")
+    d["provenance"] = learned_provenance(matched, key, policy, profile, label_source, design_id)
     return d, summary

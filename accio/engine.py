@@ -404,6 +404,7 @@ class Profile:
     any_re: re.Pattern | None = field(default=None, repr=False, compare=False)
     fuzzy_vocab: list = field(default_factory=list, repr=False, compare=False)
     fuzzy_cache: dict = field(default_factory=dict, repr=False, compare=False)
+    provenance: dict = field(default_factory=dict, repr=False, compare=False)   # 1.8.8 F9 (learned profiles)
 
     @classmethod
     def load(cls, path: str | Path) -> "Profile":
@@ -429,6 +430,7 @@ class Profile:
                                       {k: list(v) for k, v in m.get("locations", {}).items()},
                                       list(m.get("midline", [])))
                           for m in d.get("measurements", [])],
+            provenance=dict(d.get("provenance") or {}),
         )
         for c in p.concepts:
             c.compile()
@@ -487,6 +489,7 @@ class Profile:
             "concepts": [{"name": c.name, "weight": c.weight, "terms": c.terms} for c in self.concepts],
             "required_groups": self.required_groups,
             **({"measurements": [m.to_dict() for m in self.measurements]} if self.measurements else {}),
+            **({"provenance": self.provenance} if self.provenance else {}),
         }
 
     def save(self, path: str | Path):

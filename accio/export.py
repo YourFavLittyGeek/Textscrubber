@@ -575,6 +575,8 @@ def export_validation(val, profile, path):
     ref = val.get("reference") or {"Reference standard": "Not recorded (labels of the reviewer loaded)"}
     for k, v in ref.items():                     # 1.8.8 F3: the report always names its reference standard
         _append(ws, [k, str(v)])
+    for k, v in (val.get("profile provenance") or {}).items():   # 1.8.8 F9
+        _append(ws, [k, str(v)])
     _append(ws, [])
     _append(ws, ["Metric", "Likely = positive", "Likely or Possible = positive"])
     for c in ws[ws._current_row]:

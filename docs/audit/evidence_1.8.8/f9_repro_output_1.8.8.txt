@@ -1,0 +1,2 @@
+Accio 1.8.7 tree: Textscrubber | provenance recorded in the profile: True
+Validation on the 24 training patients: REFUSED: 24 of the 24 patients in these labels were used to learn the profile “Test (learned)”. Validate a learned profile only on patients it was not trained on (a separate labelled sample).

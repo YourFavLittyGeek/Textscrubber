@@ -2156,7 +2156,12 @@ class AccioApp(ctk.CTk):
         if states is None:
             states = {"labels": dict(labels), "indeterminate": set(), "conflicting": set(), "unrecognised": set(),
                       "repeated": 0}
+        pinfo = self._profile_guard(labels, key)
+        if pinfo is None:
+            return
         self.val = validate(self.results, labels, key, self._policy(), design, prov, states=states)
+        self.val["profile provenance"] = pinfo
+        self.ref_labels = None
         self.val["unknown"] = unknown
         self.labels1 = labels
         # reviewer 1 as loaded: the second reviewer is verified against the SAME key and units
@@ -2300,6 +2305,29 @@ class AccioApp(ctk.CTk):
                 b.configure(state="normal")
         self._show_validation()
 
+    def _profile_guard(self, labels, key):
+        """1.8.8 F9: a learned profile is never validated on its own training patients. Returns the provenance
+        record for the report, or None after telling the user why validation was refused."""
+        from .research import profile_provenance_status, training_overlap
+        prof = self.current_profile()
+        if prof is None:
+            return {}
+        st = profile_provenance_status(prof)
+        info = {"Profile provenance": st["text"]}
+        if st["status"] == "verified":
+            ov = training_overlap(prof, self.results, labels, key, self._policy())
+            if ov["checked"] and ov["overlap"]:
+                messagebox.showerror(APP_NAME, f"Validation refused; nothing was changed.\n\n{ov['overlap']} of the "
+                                               f"{ov['validation patients']} patients in these labels were used to "
+                                               f"learn the profile “{prof.name}”. Validate a learned profile only on "
+                                               "patients it was not trained on (a separate labelled sample).")
+                return None
+            info["Training / validation overlap"] = ("none (0 shared patients, checked with salted patient hashes)"
+                                                     if ov["checked"] else f"not checked: {ov['reason']}")
+        elif st["status"] == "unverified":
+            info["Training / validation overlap"] = "unknown (unverified learned profile)"
+        return info
+
     def privacy_review(self, items):
         """Passage-level review of every flagged passage (PrivacyReviewDialog). None = cancelled."""
         dlg = PrivacyReviewDialog(self, items)
@@ -2322,6 +2350,9 @@ class AccioApp(ctk.CTk):
             messagebox.showerror(APP_NAME, f"The reference standard was not changed.\n\n{e}")
             return False
         labels = dict(st["labels"])
+        pinfo = self._profile_guard(labels, r1["key"])
+        if pinfo is None:
+            return False
         prov = r1.get("prov")
         if r1.get("key_design") is not None and r1.get("design") == DESIGN_ACCIO:
             prov = provenance(r1["key_design"], self.results, self._policy(), labels, r1["design_id"], st)
@@ -2332,7 +2363,8 @@ class AccioApp(ctk.CTk):
         if self.__dict__.get("adjudication_id"):
             disc["Adjudication ID"] = self.adjudication_id
         val["reference"], val["reference_table"] = disc, table
-        self.val, self.reference_choice = val, choice
+        val["profile provenance"] = pinfo
+        self.val, self.reference_choice, self.ref_labels = val, choice, labels
         self._autosave()
         self._show_validation()
         return True
@@ -2402,8 +2434,15 @@ class AccioApp(ctk.CTk):
 
     def learn_profile(self):
         prof = self.current_profile()
+        if self.__dict__.get("rater2_states") is not None and not self.__dict__.get("reference_choice"):
+            return messagebox.showerror(APP_NAME, "Choose the reference standard first (Reference standard…): the "
+                                                  "learned profile records which labels it was trained on.")
+        labels = self.__dict__.get("ref_labels") or self.labels1
+        ref = (self.val or {}).get("reference", {}).get("Reference standard", "")
         try:
-            d, summary = learn_weights(self.results, self.labels1, self.val["key"], prof, self._policy())
+            d, summary = learn_weights(self.results, labels, self.val["key"], prof, self._policy(),
+                                       label_source=ref, design_id=(self.__dict__.get("rater1") or {}).get(
+                                           "design_id", ""))
         except ValueError as e:
             return messagebox.showwarning(APP_NAME, str(e))
         path = profiles_dir() / (safe_filename(d["name"]) + ".json")
